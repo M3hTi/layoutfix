@@ -1,0 +1,15 @@
+[package]
+name = "wayland-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: not part of the main workspace. Linux only.
+[workspace]
+
+[dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts", "remote_desktop", "screencast", "clipboard"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+futures-util = "0.3"
+wl-clipboard-rs = "0.9"
+x11rb = "0.14"
