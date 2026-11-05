@@ -41,12 +41,18 @@ for tests and broken-UIA apps).
 - **Write (Paste):** delayed rendering from the platform thread's message-only window, then
   Ctrl+V. Wait for `WM_RENDERFORMAT` (≤1 s); the session's drop then restores.
   - A delayed format renders only once, and a clipboard listener can ask for it before the
-    target does. The e2e logs showed renders 1 µs after Ctrl+V, which the target can't have
-    caused.
-  - So the render handler records the requester (`GetOpenClipboardWindow` → pid, exe). Only a
-    render from the **target's process** counts as "target read it", followed by +50 ms.
-  - Otherwise (a listener rendered first, the requester is unknown, or nothing rendered) we
-    fall back to a fixed 400 ms wait before restoring, and log the requester.
+    target does.
+  - **Measured:** on this machine, WSLg's **`msrdc.exe`** (the WSL clipboard sync) requested
+    our delayed text before the target in 3 of 4 pastes, about 8–9 ms after Ctrl+V.
+  - The render handler records the requester (`GetOpenClipboardWindow` → pid, exe). The
+    restore waits for the first signal of these:
+    1. The render was requested by the **target's process**: the requester pid equals the
+       foreground window's pid and is not our own pid. Restore +50 ms.
+    2. A non-target rendered first: poll `GetOpenClipboardWindow` (~1 ms) until 1 s after
+       Ctrl+V. When a window of the target process opens and then releases the clipboard, the
+       target has read it. Restore +50 ms. An open and close shorter than one poll is missed.
+    3. Last resort: a fixed 400 ms (`PASTE_UNOBSERVED_WAIT`, marked `shortcut:`).
+  - The `paste:` log line names the requester and which signal ended the wait.
 - **Write (Type):** `KEYEVENTF_UNICODE` in 64-event batches. **It never sends Enter**
   (review 3): multi-line text goes through Paste, and if Paste fails the error aborts the fix
   with a notification.
@@ -149,9 +155,19 @@ The test covers:
 - Convert clipboard: mixed text (`git commit -m "efj nvo,hsj"`) gets only its wrong segment
   fixed, in place, with zero injected keystrokes.
 
-The test injects only while its own window is in front.
+The target window lives in a **helper process** (the test binary re-run as the ignored
+`e2e_helper_window` test). The requester, UIA and focus checks are therefore cross-process like
+real apps, and the "requester ≠ our own pid" rule is actually exercised. `helper_process_plumbing`
+(ignored, no input) checks that the helper starts and that cross-process text messages work.
+The test injects only while the helper's window is in front.
 
 ## Known limits
+
+- **WSLg (`msrdc.exe`) reads every clipboard change and ignores the exclusion formats**
+  (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`,
+  `CanUploadToCloudClipboard`). Our temporary converted text, and the restored original, also
+  reach the WSL clipboard. That copy stays on this machine (WSLg is local), and nothing goes to
+  the cloud clipboard.
 
 - **Terminals** never get keystrokes. The user removes the mistyped text and pastes the
   result themselves; their clipboard then holds the result, not its previous content. A terminal

@@ -1,8 +1,8 @@
 //! Windows backend checks.
 //!
 //! `runtime_tables_match_bundled` runs anywhere. `end_to_end_in_own_window` needs an interactive
-//! desktop. It creates its own window (a RichEdit, which has UIA TextPattern, and a plain EDIT,
-//! which doesn't) and injects keys **only while that window is in the foreground** with focus in
+//! desktop. It starts a helper process (this binary, running `e2e_helper_window`) that owns the
+//! target window (a RichEdit, which has UIA TextPattern, and a plain EDIT, which doesn't), and injects keys **only while that window is in the foreground** with focus in
 //! the case's control. Every case asserts which read path ran (UIA or Ctrl+C) and the final text. Terminal cases assert zero injected keystrokes with a
 //! low-level keyboard hook. The terminal case leaves its result on the clipboard by
 //! design; the test then writes your previous clipboard *text* back (images etc. aren't kept):
@@ -73,37 +73,40 @@ fn runtime_tables_match_bundled() {
 /// winuser.h EM_SETSEL (avoids pulling the Win32_UI_Controls feature for one constant).
 const EM_SETSEL: u32 = 0x00B1;
 
-/// The control the current case targets (RichEdit or plain EDIT), as a raw HWND.
+/// In the helper process: the control that should get focus on activation (raw HWND).
 static TARGET: AtomicUsize = AtomicUsize::new(0);
 
-/// Posted by `ensure_front` so the window's own thread moves focus into the target control
-/// (`SetFocus` only works for windows of the calling thread).
+/// Posted by `ensure_front` with the target control in wParam, so the helper's own thread moves
+/// focus there (`SetFocus` only works for windows of the calling thread).
 const WM_APP_FOCUS_TARGET: u32 = WM_APP + 1;
 
-/// Runs on the window thread. A plain top-level window keeps focus on itself when activated,
-/// so activation, WM_SETFOCUS and our own request all forward focus to the target control.
+/// Runs on the helper's window thread. A plain top-level window keeps focus on itself when
+/// activated, so activation, WM_SETFOCUS and our request all forward focus to the target control.
 unsafe extern "system" fn parent_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_APP_FOCUS_TARGET {
+        TARGET.store(wp.0, Ordering::SeqCst);
+    }
     let target = TARGET.load(Ordering::SeqCst);
     let active = msg == WM_ACTIVATE && (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
     if target != 0 && (msg == WM_SETFOCUS || msg == WM_APP_FOCUS_TARGET || active) {
         let _ = unsafe { SetFocus(Some(HWND(target as *mut _))) };
         return LRESULT(0);
     }
+    if msg == WM_DESTROY {
+        unsafe { PostQuitMessage(0) };
+    }
     unsafe { DefWindowProcW(h, msg, wp, lp) }
 }
 
-struct TestWindow {
-    parent: HWND,
-    /// RICHEDIT50W (msftedit.dll): implements UIA TextPattern natively.
-    rich: HWND,
-    /// Plain Win32 EDIT: no TextPattern, so reads take the Ctrl+C fallback.
-    plain: HWND,
-}
-
-/// Our own top-level window with a RichEdit and a plain EDIT, pumped by its own thread.
-fn spawn_window() -> TestWindow {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || unsafe {
+/// The target app: a separate process, so requester/UIA/focus checks are cross-process like
+/// real apps. Run by `end_to_end_in_own_window`; does nothing unless LAYOUTFIX_E2E_HELPER is set.
+#[test]
+#[ignore = "helper process for end_to_end_in_own_window"]
+fn e2e_helper_window() {
+    if std::env::var_os("LAYOUTFIX_E2E_HELPER").is_none() {
+        return;
+    }
+    unsafe {
         let hinst = GetModuleHandleW(PCWSTR::null()).unwrap();
         LoadLibraryW(w!("msftedit.dll")).expect("msftedit.dll (RichEdit 5.0)");
         let class = w!("layoutfix_e2e");
@@ -153,19 +156,74 @@ fn spawn_window() -> TestWindow {
         TARGET.store(rich.0 as usize, Ordering::SeqCst);
         // If the parent was activated at creation, its WM_SETFOCUS came before the controls existed.
         let _ = SetFocus(Some(rich));
-        tx.send((parent.0 as usize, rich.0 as usize, plain.0 as usize))
-            .unwrap();
+        println!(
+            "E2E_HWNDS {} {} {}",
+            parent.0 as usize, rich.0 as usize, plain.0 as usize
+        );
+        use std::io::Write;
+        std::io::stdout().flush().unwrap();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-    });
-    let (p, r, e) = rx.recv().unwrap();
+    }
+}
+
+struct TestWindow {
+    parent: HWND,
+    /// RICHEDIT50W (msftedit.dll): implements UIA TextPattern natively.
+    rich: HWND,
+    /// Plain Win32 EDIT: no TextPattern, so reads take the Ctrl+C fallback.
+    plain: HWND,
+    /// Helper process owning the window; killed on drop (also when the test panics).
+    child: std::process::Child,
+    pid: u32,
+}
+
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts the helper process (this test binary, running only `e2e_helper_window`) and reads its
+/// window handles from stdout.
+fn spawn_window() -> TestWindow {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "e2e_helper_window",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("LAYOUTFIX_E2E_HELPER", "1")
+        .env_remove("LAYOUTFIX_LOG")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start helper process");
+    let out = child.stdout.take().unwrap();
+    // libtest prints "test e2e_helper_window ... " on the same line first: match anywhere.
+    let line = std::io::BufReader::new(out)
+        .lines()
+        .map_while(|l| l.ok())
+        .find_map(|l| l.split_once("E2E_HWNDS ").map(|(_, rest)| rest.to_string()))
+        .expect("helper process printed no window handles");
+    let h: Vec<usize> = line
+        .split_whitespace()
+        .map(|x| x.parse().unwrap())
+        .collect();
+    let pid = child.id();
+    eprintln!("helper process {pid}: window {:#x}", h[0]);
     TestWindow {
-        parent: HWND(p as *mut _),
-        rich: HWND(r as *mut _),
-        plain: HWND(e as *mut _),
+        parent: HWND(h[0] as *mut _),
+        rich: HWND(h[1] as *mut _),
+        plain: HWND(h[2] as *mut _),
+        child,
+        pid,
     }
 }
 
@@ -231,7 +289,6 @@ fn try_bring_to_front(parent: HWND) -> bool {
 /// click legitimately grants foreground) and waits up to 30 s. Then re-applies the case's
 /// selection, since a click inside a control moves the caret.
 fn ensure_front(win: &TestWindow, target: HWND, select_all: bool) {
-    TARGET.store(target.0 as usize, Ordering::SeqCst);
     if !try_bring_to_front(win.parent) {
         eprintln!(">>> Click the 'layoutfix e2e test' window to continue (waiting 30 s)");
         let t = Instant::now();
@@ -249,8 +306,15 @@ fn ensure_front(win: &TestWindow, target: HWND, select_all: bool) {
         }
         eprintln!(">>> got the foreground, continuing");
     }
-    // Ask the window's own thread to focus the target (SetFocus is per-thread), then wait for it.
-    let _ = unsafe { PostMessageW(Some(win.parent), WM_APP_FOCUS_TARGET, WPARAM(0), LPARAM(0)) };
+    // Ask the helper's window thread to focus the target (SetFocus is per-thread), then wait.
+    let _ = unsafe {
+        PostMessageW(
+            Some(win.parent),
+            WM_APP_FOCUS_TARGET,
+            WPARAM(target.0 as usize),
+            LPARAM(0),
+        )
+    };
     let tid = unsafe { GetWindowThreadProcessId(win.parent, None) };
     let mut gti = GUITHREADINFO::default();
     for _ in 0..40 {
@@ -360,6 +424,22 @@ fn read_observed<'a>(p: &'a WindowsPlatform) -> (Option<Box<dyn SelectionSession
     (sel, path)
 }
 
+/// Non-interactive: the helper process starts, and cross-process WM_SETTEXT / WM_GETTEXT work.
+/// No focus change, no keystrokes.
+#[test]
+#[ignore = "shows the helper window briefly"]
+fn helper_process_plumbing() {
+    let win = spawn_window();
+    assert_ne!(win.pid, std::process::id());
+    for (control, text) in [(win.rich, "سلام\r\nhello"), (win.plain, "plain ✓")] {
+        set_text_and_select(control, text);
+        assert_eq!(norm(&get_text(control)), norm(text));
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(win.parent, Some(&mut pid)) };
+    assert_eq!(pid, win.pid, "window belongs to the helper process");
+}
+
 fn engine() -> Engine {
     let fa = Layout::parse("fa-legacy", FA_LEGACY).unwrap();
     Engine::new(
@@ -376,6 +456,11 @@ fn end_to_end_in_own_window() {
     std::env::set_var("LAYOUTFIX_LOG", "1");
     let engine = engine();
     let win = spawn_window();
+    assert_ne!(
+        win.pid,
+        std::process::id(),
+        "target window must live in another process"
+    );
     start_injection_counter();
     let before = clipboard_text();
     let uia = WindowsPlatform::new(Config::default()).unwrap();
@@ -457,7 +542,8 @@ fn end_to_end_in_own_window() {
         );
         set_text_and_select(control, input);
         ensure_front(&win, control, true);
-        assert!(!p.foreground_app().unwrap().elevated);
+        let fg = p.foreground_app().unwrap();
+        assert!(!fg.elevated);
         let (sel, path) = read_observed(p);
         let sel = sel.expect("selection");
         assert_eq!(path, want_path, "{label}: wrong read path");
@@ -566,7 +652,5 @@ fn end_to_end_in_own_window() {
     set_clipboard_text(before.as_deref());
     eprintln!("--- case ok: Convert clipboard: converted in place, 0 keystrokes");
 
-    unsafe {
-        let _ = DestroyWindow(win.parent);
-    }
+    drop(win); // kills the helper process
 }

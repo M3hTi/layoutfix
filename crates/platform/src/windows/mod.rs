@@ -21,6 +21,7 @@ use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVAT
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::DataExchange::GetOpenClipboardWindow;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{
@@ -139,25 +140,34 @@ impl WindowsPlatform {
             "paste: offered {} chars (delayed render), sending Ctrl+V",
             text.chars().count()
         );
+        let own = unsafe { GetCurrentProcessId() };
         let target_pid = pid_of(unsafe { GetForegroundWindow() });
+        // The target is another process: a requester that is us, or unknown, proves nothing.
+        let is_target = |pid: u32| pid != 0 && pid == target_pid && pid != own;
         let sent = Instant::now();
+        let deadline = sent + Duration::from_secs(1);
         send_shortcut(b'V');
-        while !clipboard::RENDERED.load(Ordering::SeqCst) && sent.elapsed() < Duration::from_secs(1)
-        {
-            thread::sleep(Duration::from_millis(2));
+        while !clipboard::RENDERED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
         }
         let rendered = clipboard::RENDERED.load(Ordering::SeqCst);
         let who = clipboard::RENDER_REQUESTER.lock().unwrap().clone();
-        // A delayed format renders once. Only a render requested by the target proves it has read
-        // the text; if a clipboard listener rendered first, the target's read is invisible to us.
-        let by_target = target_pid != 0 && matches!(&who, Some((pid, _)) if *pid == target_pid);
+        // A delayed format renders once. If the target requested it, it has read the text. If
+        // someone else did (WSLg's msrdc.exe syncs every clipboard change), watch the target
+        // open and release the clipboard instead. 400 ms is the last resort.
+        let signal = match &who {
+            Some((pid, _)) if rendered && is_target(*pid) => Some("target requested the render"),
+            _ if rendered => wait_target_clipboard_use(&is_target, deadline)
+                .then_some("target opened and released the clipboard"),
+            _ => None,
+        };
         plog!(
-            "paste: rendered={rendered}, observed {:?} after Ctrl+V; requested by {who:?} (target pid {target_pid}); {}",
-            sent.elapsed(),
-            if by_target { "target read it" } else { "target's read not observed: fixed wait" }
+            "paste: rendered={rendered} (requested by {who:?}; target pid {target_pid}, own pid {own}); wait ended by: {} after {:?}",
+            signal.unwrap_or("nothing observed: fixed wait"),
+            sent.elapsed()
         );
         // Let the target finish reading before the clipboard changes under it.
-        thread::sleep(if by_target {
+        thread::sleep(if signal.is_some() {
             Duration::from_millis(50)
         } else {
             PASTE_UNOBSERVED_WAIT
@@ -167,8 +177,27 @@ impl WindowsPlatform {
     }
 }
 
-/// shortcut: fixed wait before restoring when the target's read can't be observed (a listener
-/// rendered first, or no render within 1 s); tune it from the manual test matrix if slow apps
+/// After a non-target rendered our delayed format, the target's read no longer notifies us.
+/// Watch who holds the clipboard open instead: a window of the target process opening it and
+/// then releasing it means the target has read. Polls every ~1 ms until `deadline`; an open and
+/// close shorter than one poll is missed (then the caller falls back to the fixed wait).
+fn wait_target_clipboard_use(is_target: &dyn Fn(u32) -> bool, deadline: Instant) -> bool {
+    let mut opened = false;
+    while Instant::now() < deadline {
+        let w = unsafe { GetOpenClipboardWindow() }.unwrap_or_default();
+        let holder = if w.is_invalid() { 0 } else { pid_of(w) };
+        if is_target(holder) {
+            opened = true;
+        } else if opened {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+/// shortcut: fixed wait before restoring when the target's read can't be observed at all
+/// (no render within 1 s, or a listener rendered and the target's clipboard use was missed); tune it from the manual test matrix if slow apps
 /// paste the restored clipboard instead.
 const PASTE_UNOBSERVED_WAIT: Duration = Duration::from_millis(400);
 
