@@ -83,8 +83,11 @@ One scale for both languages:
 - A short token with a code-like symbol glued in front (`-m`, `/x`, `=v`) takes no context.
   It's a flag, not a word. Opening brackets and quotes in front still allow context
   (`sghl (lk)` → `سلام (من)`).
-- `"` keeps its meaning, like the mirrored brackets. Standard's Shift+' types `؛`, but in
-  mixed text it's a quote. The round-trip test pins Standard `؛` as kept-by-meaning.
+- `"` is **pair-aware** (follow-up B, replacing the first "always keep `"`" fix). The tables
+  convert it by key (Standard Shift+' ↔ `؛`). In a flipped segment, a `"` with a matching `"`
+  on the same line stays a quote. A lone `"` directly after a converted word converts by key:
+  `efj"` → `ثبت؛` on Standard, `ثبت"` on legacy. Elsewhere it stays (`"efj` → `"ثبت`), and
+  English `5"` is untouched. The round-trip exception for Standard `؛` is gone.
 - Golden: `git commit -m "efj nvo,hsj"` → `git commit -m "ثبت درخواست"` on both variants.
 
 ## Deviations from the spec (approved)

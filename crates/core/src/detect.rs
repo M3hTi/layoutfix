@@ -541,8 +541,16 @@ impl Engine {
             }
             let s = &text[toks[i].start..toks[i].end];
             let out: String = s
-                .chars()
-                .map(|c| match self.pair.convert_char(c, dir) {
+                .char_indices()
+                .map(|(k, c)| {
+                    (
+                        k,
+                        c,
+                        PAIRED.contains(&c) && !lone_after_flipped_word(text, toks, st, i, k, c),
+                    )
+                })
+                .map(|(_, c, keep)| match self.pair.convert_char(c, dir) {
+                    _ if keep => c.to_string(),
                     Some(o)
                         if !o.chars().any(char::is_alphabetic)
                             && !o.chars().all(char::is_whitespace) =>
@@ -724,6 +732,32 @@ fn report(text: &str, toks: &[Tok], st: &[St]) -> Vec<TokenReport> {
             decision: s.decision,
         })
         .collect()
+}
+
+/// Chars that come in pairs (`"`). In a flipped segment they stay as typed when paired on the
+/// same line (`git commit -m "efj nvo,hsj"`), and convert by key only when lone and directly
+/// after a converted word (`efj"` → `ثبت؛` on Standard).
+const PAIRED: &[char] = &['"'];
+
+/// True if `c` at byte `k` of separator token `i` is the only `c` on its line and token `i`
+/// directly follows a flipped word.
+fn lone_after_flipped_word(
+    text: &str,
+    toks: &[Tok],
+    st: &[St],
+    i: usize,
+    k: usize,
+    c: char,
+) -> bool {
+    let pos = toks[i].start + k;
+    let line_start = text[..pos].rfind('\n').map_or(0, |p| p + 1);
+    let line_end = text[pos..].find('\n').map_or(text.len(), |p| pos + p);
+    let lone = text[line_start..line_end].matches(c).count() == 1;
+    let after_word = k == 0
+        && i > 0
+        && toks[i - 1].kind == Kind::Word
+        && matches!(st[i - 1].decision, Decision::Flip | Decision::Context);
+    lone && after_word
 }
 
 /// A separator glued to the front of token `i` that isn't an opening bracket or quote

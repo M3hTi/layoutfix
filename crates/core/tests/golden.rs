@@ -267,12 +267,18 @@ fn two_separate_wrong_segments() {
 #[test]
 fn command_lines_only_fix_the_wrong_segment() {
     let mut g = G::default();
-    // A flag next to a flipped word doesn't flip by context, and `"` stays a quote.
+    // A flag next to a flipped word doesn't flip by context, and paired `"` stay quotes.
     g.both(
         "git commit -m \"efj nvo,hsj\"",
         "git commit -m \"ثبت درخواست\"",
     );
     g.both("echo \"sghl\"", "echo \"سلام\"");
+    // A lone `"` right after a converted word converts by key: Shift+' is ؛ on Standard,
+    // `"` on legacy. Before the word, or in English (`5"`), it stays.
+    g.smart(Standard, "efj\"", "ثبت؛");
+    g.smart(Legacy, "efj\"", "ثبت\"");
+    g.both("\"efj", "\"ثبت");
+    g.both("the screen is 5\" wide", "the screen is 5\" wide");
     // Short words in brackets still take context.
     g.both("sghl (lk)", "سلام (من)");
 }
