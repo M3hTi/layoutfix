@@ -265,6 +265,19 @@ fn two_separate_wrong_segments() {
 }
 
 #[test]
+fn command_lines_only_fix_the_wrong_segment() {
+    let mut g = G::default();
+    // A flag next to a flipped word doesn't flip by context, and `"` stays a quote.
+    g.both(
+        "git commit -m \"efj nvo,hsj\"",
+        "git commit -m \"ثبت درخواست\"",
+    );
+    g.both("echo \"sghl\"", "echo \"سلام\"");
+    // Short words in brackets still take context.
+    g.both("sghl (lk)", "سلام (من)");
+}
+
+#[test]
 fn mixed_directions_in_one_selection() {
     let mut g = G::default();
     g.both("sghl and اثممخ", "سلام and hello");
@@ -399,6 +412,28 @@ fn multi_char_reading_chosen_by_score() {
     g.nothing(Standard, "صد ریال");
     // ...and in English-on-Persian text the per-key reading only wins if it scores better.
     g.smart(Standard, "ذعغ ۲ فهزنثفس", "buy 2 tickets");
+}
+
+#[test]
+fn target_language_for_layout_switch() {
+    let e = eng(Standard);
+    let lang = |t: &str, m: Mode| e.fix(t, m).target.map(|s| e.lang(s));
+    let mut g = G::default();
+    for (t, m, want) in [
+        ("من امروز به lnvsi رفتم", Mode::Smart, Some("fa")),
+        ("I said اثممخ to him", Mode::Smart, Some("en")),
+        ("سلام دنیا", Mode::Smart, None),
+        ("lk", Mode::Smart, Some("fa")),
+        ("sghl", Mode::Flip, Some("fa")),
+        ("سلام", Mode::Flip, Some("en")),
+    ] {
+        if lang(t, m) != want {
+            g.fails.push(format!(
+                "{t:?} {m:?}: target {:?}, want {want:?}",
+                lang(t, m)
+            ));
+        }
+    }
 }
 
 #[test]

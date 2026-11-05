@@ -2,7 +2,7 @@
 
 Cross-platform Persian ⇄ English keyboard-layout fixer (Tauri v2 tray app). The spec is in
 `layoutfix-claude-code-prompt_1.md`. Decisions are in `docs/adr/` (0001 architecture with
-binding review amendments, 0002 Wayland, still Proposed, 0003 detection).
+binding review amendments, 0002 Wayland, still Proposed, 0003 detection, 0004 Windows backend).
 
 ## Layout
 
@@ -10,8 +10,12 @@ binding review amendments, 0002 Wayland, still Proposed, 0003 detection).
   (`layouts/*.tsv`), tokenizer, detection, conversion, embedded word lists (`data/`).
 - `crates/cli`: `layoutfix-cli convert "<text>" [--explain] [--force] [--variant standard|legacy]`,
   and `layoutfix-cli stats` for load time and RSS.
+- `crates/platform`: `Platform` trait + Windows backend. A selection is an RAII
+  `SelectionSession`: dropping it restores the user's clipboard. Terminals get no synthesized
+  keystrokes at all (UIA-only read, result left on the clipboard).
+- `src-tauri/`: tray-only app (hotkeys, `--trigger`, notifications). Settings are defaults until Phase 5.
 - `spikes/`: Phase-0 throwaway crates, standalone and outside the workspace. Don't depend on them.
-- Coming later: `crates/platform`, `src-tauri/`, `ui/`.
+- Coming later: `ui/` (Phase 5), X11 (Phase 3), Wayland (Phase 4, after ADR 0002 is approved).
 
 ## Commands
 
@@ -20,6 +24,7 @@ cargo test --workspace                                   # unit + golden + round
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p layoutfix-cli -- convert --explain "ld o,hil"
+cargo test -p layoutfix-platform --test windows -- --ignored --nocapture   # focused desktop only
 ```
 
 ## Rules

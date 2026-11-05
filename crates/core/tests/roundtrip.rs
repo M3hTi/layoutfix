@@ -14,6 +14,10 @@ const KNOWN_COLLISIONS: &[(PersianVariant, char)] = &[
     (PersianVariant::Standard, '~'), // ` and Shift+` both type ZWJ
 ];
 
+/// (variant, Persian char) whose key reads as a char that is kept by meaning, not converted
+/// back (layout.rs `KEPT`): Standard Shift+' types ؛, read as `"`, and `"` stays `"`.
+const KEPT_BY_MEANING: &[(PersianVariant, char)] = &[(PersianVariant::Standard, '؛')];
+
 #[test]
 fn every_mapped_char_round_trips() {
     let mut failures = Vec::new();
@@ -28,6 +32,9 @@ fn every_mapped_char_round_trips() {
                 }
                 let back = pair.readings(&out, from.other(), 8);
                 if back[0] == c.to_string() {
+                    continue;
+                }
+                if from == Side::B && KEPT_BY_MEANING.contains(&(v, c)) {
                     continue;
                 }
                 if back.len() > 1 && back.contains(&c.to_string()) {

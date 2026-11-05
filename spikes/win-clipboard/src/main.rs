@@ -57,8 +57,10 @@ fn main() -> R<()> {
         Some("roundtrip") => roundtrip(),
         Some("hotkey") => hotkey(),
         Some("history") => history(),
+        Some("formats") => formats(),
+        Some("uia-scan") => uia_scan(),
         _ => {
-            eprintln!("usage: win-clipboard-spike dump-layouts|roundtrip|hotkey|history");
+            eprintln!("usage: win-clipboard-spike dump-layouts|roundtrip|hotkey|history|formats|uia-scan <hwnd>");
             Ok(())
         }
     }
@@ -371,6 +373,84 @@ fn history() -> R<()> {
     outcome
 }
 
+// ---------------------------------------------------------------- uia-scan
+
+/// Read-only: walks a window's UIA tree and lists elements that look like embedded terminals
+/// (class contains "xterm", or Name starts with "Terminal"). No focus change, no input.
+fn uia_scan() -> R<()> {
+    use windows::Win32::UI::Accessibility::TreeScope_Descendants;
+    let hwnd: usize = std::env::args().nth(2).ok_or("usage: uia-scan <hwnd>")?.parse()?;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let root = uia.ElementFromHandle(HWND(hwnd as *mut _))?;
+        // Chromium builds its accessibility tree lazily on the first UIA query: ask twice.
+        for attempt in 0..2 {
+            let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+            let n = all.Length()?;
+            let mut hits = 0;
+            for i in 0..n {
+                let el = all.GetElement(i)?;
+                let class = el.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
+                let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                if class.contains("xterm") || name.starts_with("Terminal") {
+                    hits += 1;
+                    let text = el.GetCurrentPattern(UIA_TextPatternId).is_ok();
+                    let short: String = name.chars().take(70).collect();
+                    println!("  class={class:?} controltype={} textpattern={text} name={short:?}", el.CurrentControlType()?.0);
+                }
+            }
+            println!("attempt {attempt}: {n} elements, {hits} terminal-like");
+            if hits > 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1500));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- formats
+
+/// Lists what's on the clipboard: format id, name, size. For non-text formats (IDE metadata)
+/// also a short printable-ASCII peek, to find "copied a whole line" markers. Text formats are
+/// never printed.
+fn formats() -> R<()> {
+    const TEXT: &[u32] = &[1, 7, 13, 16]; // CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE
+    open_clipboard(None)?;
+    let mut f = 0;
+    unsafe {
+        loop {
+            f = EnumClipboardFormats(f);
+            if f == 0 {
+                break;
+            }
+            let mut name = [0u16; 256];
+            let n = GetClipboardFormatNameW(f, &mut name);
+            let name = if n > 0 { String::from_utf16_lossy(&name[..n as usize]) } else { format!("<standard {f}>") };
+            let (size, peek) = match (is_hglobal_format(f), GetClipboardData(f)) {
+                (true, Ok(h)) => {
+                    let g = HGLOBAL(h.0);
+                    let p = GlobalLock(g) as *const u8;
+                    let size = GlobalSize(g);
+                    let rich = name.contains("HTML") || name.contains("Rich Text") || name.contains("RTF");
+                    let peek = if p.is_null() || TEXT.contains(&f) || rich {
+                        String::new()
+                    } else {
+                        std::slice::from_raw_parts(p, size.min(160)).iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect()
+                    };
+                    let _ = GlobalUnlock(g);
+                    (size, peek)
+                }
+                _ => (0, String::new()),
+            };
+            println!("{f:>6}  {name:<55} {size:>7} B  {peek}");
+        }
+        CloseClipboard()?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- input
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -540,8 +620,15 @@ fn hotkey() -> R<()> {
             Some(HWND_MESSAGE), None, Some(hinst.into()), None,
         )?;
         HWND_OWNER.set(hwnd.0 as usize).unwrap();
-        RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32)?;
-        println!("Ctrl+Alt+Space registered. Select text in any app and press it. Ctrl+C here to quit.");
+        // Another app may own Ctrl+Alt+Space (seen on the dev machine); fall back to adding Shift.
+        let name = if RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() {
+            "Ctrl+Alt+Space"
+        } else {
+            println!("Ctrl+Alt+Space is taken by another app; using Ctrl+Alt+Shift+Space.");
+            RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE.0 as u32)?;
+            "Ctrl+Alt+Shift+Space"
+        };
+        println!("{name} registered. Select text in any app and press it. Ctrl+C here to quit.");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

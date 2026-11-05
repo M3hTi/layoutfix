@@ -78,6 +78,15 @@ One scale for both languages:
 4. Golden tests collect and print **all** failing cases per test (the round-trip test already
    did).
 
+## Follow-up fixes (2026-11-05, found while doing Convert clipboard)
+
+- A short token with a code-like symbol glued in front (`-m`, `/x`, `=v`) takes no context.
+  It's a flag, not a word. Opening brackets and quotes in front still allow context
+  (`sghl (lk)` → `سلام (من)`).
+- `"` keeps its meaning, like the mirrored brackets. Standard's Shift+' types `؛`, but in
+  mixed text it's a quote. The round-trip test pins Standard `؛` as kept-by-meaning.
+- Golden: `git commit -m "efj nvo,hsj"` → `git commit -m "ثبت درخواست"` on both variants.
+
 ## Deviations from the spec (approved)
 
 1. **Explicit-intent fallback vs. the `سلام دنیا` golden.** Spec §4.5 says "if nothing scores

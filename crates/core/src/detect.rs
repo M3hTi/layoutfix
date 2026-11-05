@@ -92,6 +92,8 @@ pub struct Fix {
     pub notice: Option<Notice>,
     /// Smart mode found nothing but the selection was single-script, so it was flipped whole.
     pub fallback: bool,
+    /// Side of the layout the user evidently meant (the output's language), if anything changed.
+    pub target: Option<Side>,
     pub tokens: Vec<TokenReport>,
 }
 
@@ -129,6 +131,11 @@ impl Engine {
             models,
             options,
         }
+    }
+
+    /// Language id (`en`, `fa`) of a side.
+    pub fn lang(&self, s: Side) -> &'static str {
+        self.models[s as usize].id
     }
 
     fn model(&self, s: Side) -> &'static LangModel {
@@ -406,6 +413,7 @@ impl Engine {
                     output,
                     notice: None,
                     fallback: true,
+                    target: Some(maj.other()),
                     tokens: report(text, &toks, &st),
                 };
             }
@@ -414,17 +422,29 @@ impl Engine {
                 changed: false,
                 notice: Some(Notice::NothingToFix),
                 fallback: false,
+                target: None,
                 tokens: report(text, &toks, &st),
             };
         }
 
         self.convert_segments(text, &toks, &mut st);
         let output = self.assemble(text, &toks, &st);
+        // The meant layout is the target of the majority of flipped words.
+        let a_flips = st
+            .iter()
+            .filter(|s| flipped(s) && s.from == Some(Side::A))
+            .count();
+        let b_flips = st
+            .iter()
+            .filter(|s| flipped(s) && s.from == Some(Side::B))
+            .count();
+        let target = Some(if a_flips >= b_flips { Side::B } else { Side::A });
         Fix {
             changed: output != text,
             output,
             notice: None,
             fallback: false,
+            target,
             tokens: report(text, &toks, &st),
         }
     }
@@ -445,6 +465,7 @@ impl Engine {
             for i in 0..toks.len() {
                 if st[i].decision != Decision::Unsure
                     || !(st[i].letters <= 2 || toks[i].kind == Kind::Punct)
+                    || has_code_prefix(text, toks, i)
                 {
                     continue;
                 }
@@ -612,12 +633,14 @@ impl Engine {
 
     /// Every char to the other layout: letters by their own side, the rest by the majority side.
     fn force_flip(&self, text: &str) -> Fix {
-        let out = self.flip_text(text, self.majority(text));
+        let maj = self.majority(text);
+        let out = self.flip_text(text, maj);
         Fix {
             changed: out != text,
             output: out,
             notice: None,
             fallback: false,
+            target: Some(maj.other()),
             tokens: Vec::new(),
         }
     }
@@ -701,6 +724,16 @@ fn report(text: &str, toks: &[Tok], st: &[St]) -> Vec<TokenReport> {
             decision: s.decision,
         })
         .collect()
+}
+
+/// A separator glued to the front of token `i` that isn't an opening bracket or quote
+/// (`-m`, `/x`, `=v`): the token is code, not a short word, so it takes no context.
+fn has_code_prefix(text: &str, toks: &[Tok], i: usize) -> bool {
+    i > 0
+        && toks[i - 1].kind == Kind::Sep
+        && !text[toks[i - 1].start..toks[i - 1].end]
+            .chars()
+            .all(|c| "([{<«\"'“‘".contains(c))
 }
 
 const TLDS: &[&str] = &[

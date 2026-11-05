@@ -139,7 +139,11 @@ impl LayoutPair {
                     }
                     // Brackets convert by meaning: RTL layouts put the mirrored glyph on the key
                     // (Shift+9 types `)`), but logical `(سلام)` is what renders right (UBA pairs).
-                    let dst = if is_mirror_pair(src, dst) { src } else { dst };
+                    let dst = if is_mirror_pair(src, dst) || KEPT.contains(&src.as_str()) {
+                        src
+                    } else {
+                        dst
+                    };
                     let alts = maps[side.i()].entry(src.clone()).or_default();
                     if !alts.contains(dst) {
                         alts.push(dst.clone());
@@ -297,6 +301,10 @@ pub const FA_STANDARD: &str = include_str!("../layouts/fa-standard.tsv");
 pub const FA_LEGACY: &str = include_str!("../layouts/fa-legacy.tsv");
 
 /// Bidi-mirrored bracket pairs (Unicode Bidi_Mirroring_Glyph).
+/// Chars that keep their meaning instead of converting by key. Standard's Shift+' types `؛`,
+/// but a `"` in mixed text (`git commit -m "..."`) is a quote.
+const KEPT: &[&str] = &["\""];
+
 const MIRRORS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('«', '»')];
 
 fn is_mirror_pair(a: &str, b: &str) -> bool {
