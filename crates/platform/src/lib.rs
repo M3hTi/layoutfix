@@ -112,7 +112,8 @@ pub struct Config {
     /// Embedded terminals, recognized by the focused UIA element (same treatment as `terminals`).
     pub terminal_elements: Vec<ElementRule>,
     /// Clipboard markers an app sets when Ctrl+C with no selection copied the whole line:
-    /// (registered format name, bytes its data must contain; empty = format presence is enough).
+    /// (registered format name, text its data must contain as UTF-8 or UTF-16LE; empty = format
+    /// presence is enough).
     /// Such a copy counts as "nothing selected".
     pub line_copy_markers: Vec<(String, String)>,
     /// Try UI Automation before the copy fallback (non-terminals). Off forces the clipboard
@@ -155,11 +156,11 @@ impl Default for Config {
                 class_contains: "xterm-helper-textarea".into(),
                 name_prefix: String::new(),
             }],
-            // VS Code. Visual Studio / JetBrains: pending an empirical check (ADR 0004).
-            line_copy_markers: vec![(
-                "vscode-editor-data".into(),
-                "\"isFromEmptySelection\":true".into(),
-            )],
+            // VS Code: 1.151 puts its data in Chromium's custom MIME format, not a format of its own.
+            // Visual Studio / JetBrains: pending an empirical check (ADR 0004).
+            line_copy_markers: ["vscode-editor-data", "Chromium Web Custom MIME Data Format"]
+                .map(|f| (f.into(), "\"isFromEmptySelection\":true".into()))
+                .to_vec(),
             uia: true,
         }
     }

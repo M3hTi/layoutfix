@@ -34,8 +34,10 @@ for tests and broken-UIA apps).
   - **Other apps:** stuck modifiers get explicit key-ups, then the UIA selection is used.
     Fallback: empty the clipboard → Ctrl+C → poll `GetClipboardSequenceNumber` (≤300 ms) → read.
 - **Empty-selection line copy (review 4):** `Config::line_copy_markers` is a data list of
-  (registered format, marker bytes; empty = presence is enough). A matching copy counts as
-  *no selection*. Shipped: VS Code (`vscode-editor-data` containing `"isFromEmptySelection":true`).
+  (registered format, marker text matched as UTF-8 or UTF-16LE; empty = presence is enough). A
+  matching copy counts as *no selection*. Shipped: VS Code (`"isFromEmptySelection":true` in
+  `vscode-editor-data` or `Chromium Web Custom MIME Data Format`). VS Code 1.151.1 was observed
+  to use only the Chromium format (2026-12-31).
   Visual Studio is installed here but not JetBrains. The empirical check needs Ctrl+C in a
   focused IDE, so it's pending: run `spikes/win-clipboard formats` after a line copy in each IDE.
 - **Write (Paste):** delayed rendering from the platform thread's message-only window, then

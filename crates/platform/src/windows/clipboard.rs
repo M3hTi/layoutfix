@@ -157,14 +157,20 @@ fn is_line_copy(markers: &[(String, String)]) -> bool {
             }
             let g = HGLOBAL(h.0);
             let p = GlobalLock(g) as *const u8;
-            let hit = !p.is_null()
-                && std::slice::from_raw_parts(p, GlobalSize(g))
-                    .windows(marker.len())
-                    .any(|w| w == marker.as_bytes());
+            let hit =
+                !p.is_null() && has_marker(std::slice::from_raw_parts(p, GlobalSize(g)), marker);
             let _ = GlobalUnlock(g);
             hit
         })
     })
+}
+
+/// Matches the marker as UTF-8 or UTF-16LE (Chromium's custom MIME format holds UTF-16).
+fn has_marker(data: &[u8], marker: &str) -> bool {
+    let utf16: Vec<u8> = marker.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    [marker.as_bytes(), &utf16]
+        .iter()
+        .any(|m| data.windows(m.len()).any(|w| w == *m))
 }
 
 /// Reads CF_UNICODETEXT. Returns None for an app's "copy line" on an empty selection.
@@ -262,4 +268,39 @@ pub(super) fn render_pending() {
         }
     }
     RENDERED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_default_line_copy(format: &str, data: &[u8]) -> bool {
+        crate::Config::default()
+            .line_copy_markers
+            .iter()
+            .any(|(f, m)| f == format && has_marker(data, m))
+    }
+
+    #[test]
+    fn vscode_line_copy_is_recognized() {
+        let json = |empty: bool| {
+            format!(r#"{{"version":1,"isFromEmptySelection":{empty},"multicursorText":null}}"#)
+        };
+        // VS Code 1.151 (observed): Chromium's pickled custom-MIME format, strings in UTF-16.
+        let chromium = |empty: bool| -> Vec<u8> {
+            let text = format!("vscode-editor-data{}", json(empty));
+            let utf16 = text.encode_utf16().flat_map(u16::to_le_bytes);
+            [0x38, 3, 0, 0, 1, 0, 0, 0]
+                .into_iter()
+                .chain(utf16)
+                .collect()
+        };
+        let custom = "Chromium Web Custom MIME Data Format";
+        assert!(is_default_line_copy(custom, &chromium(true)));
+        assert!(!is_default_line_copy(custom, &chromium(false)));
+        // The registered format, UTF-8.
+        let own = "vscode-editor-data";
+        assert!(is_default_line_copy(own, json(true).as_bytes()));
+        assert!(!is_default_line_copy(own, json(false).as_bytes()));
+    }
 }
