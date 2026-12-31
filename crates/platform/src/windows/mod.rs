@@ -500,7 +500,16 @@ const SHELL_CLASSES: &[&str] = &[
     "notifyiconoverflowwindow",
     "toplevelwindowforoverflowxamlisland",
     "#32768",
+    // Notifications, Start and search. Store apps aren't hit: their top-level window is
+    // ApplicationFrameWindow.
+    "windows.ui.core.corewindow",
+    // Quick settings (Windows 11).
+    "controlcenterwindow",
 ];
+
+fn is_shell_class(class: &str) -> bool {
+    SHELL_CLASSES.contains(&class.to_lowercase().as_str())
+}
 
 unsafe extern "system" fn on_foreground(
     _: HWINEVENTHOOK,
@@ -514,7 +523,7 @@ unsafe extern "system" fn on_foreground(
     if id_object != OBJID_WINDOW.0 || hwnd.is_invalid() {
         return;
     }
-    if !SHELL_CLASSES.contains(&class_of(hwnd).to_lowercase().as_str()) {
+    if !is_shell_class(&class_of(hwnd)) {
         LAST_FG.store(hwnd.0 as usize, Ordering::SeqCst);
     }
 }
@@ -838,4 +847,23 @@ fn klid_of(hkl: u64) -> String {
         }
     }
     format!("{hkl:016X}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_shell_class;
+
+    #[test]
+    fn shell_popups_are_not_remembered_as_the_last_app() {
+        for class in [
+            "Shell_TrayWnd",
+            "Windows.UI.Core.CoreWindow",
+            "ControlCenterWindow",
+        ] {
+            assert!(is_shell_class(class), "{class}");
+        }
+        for class in ["Chrome_WidgetWin_1", "ApplicationFrameWindow"] {
+            assert!(!is_shell_class(class), "{class}");
+        }
+    }
 }

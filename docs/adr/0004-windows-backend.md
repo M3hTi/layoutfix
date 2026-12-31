@@ -109,8 +109,9 @@ for tests and broken-UIA apps).
 - **Tables:** `ToUnicodeEx` with flag 0x4 over the xkb-named scan codes. Differences from the
   bundled copy are logged in debug builds by key count only.
 - **Switch layout:** `WM_INPUTLANGCHANGEREQUEST` to the foreground window. Off by default.
-- **Tray focus:** a WinEvent hook (`EVENT_SYSTEM_FOREGROUND`) remembers the last non-taskbar
-  foreground window. Tray actions re-activate it before reading.
+- **Tray focus:** a WinEvent hook (`EVENT_SYSTEM_FOREGROUND`) remembers the last foreground
+  window that isn't part of the shell (`SHELL_CLASSES`: taskbar, tray overflow, menus,
+  notifications, Start/search, quick settings). Tray actions re-activate it before reading.
 
 ## App (tray-only)
 
