@@ -157,20 +157,12 @@ fn is_line_copy(markers: &[(String, String)]) -> bool {
             }
             let g = HGLOBAL(h.0);
             let p = GlobalLock(g) as *const u8;
-            let hit =
-                !p.is_null() && has_marker(std::slice::from_raw_parts(p, GlobalSize(g)), marker);
+            let hit = !p.is_null()
+                && crate::has_marker(std::slice::from_raw_parts(p, GlobalSize(g)), marker);
             let _ = GlobalUnlock(g);
             hit
         })
     })
-}
-
-/// Matches the marker as UTF-8 or UTF-16LE (Chromium's custom MIME format holds UTF-16).
-fn has_marker(data: &[u8], marker: &str) -> bool {
-    let utf16: Vec<u8> = marker.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    [marker.as_bytes(), &utf16]
-        .iter()
-        .any(|m| data.windows(m.len()).any(|w| w == *m))
 }
 
 /// Reads CF_UNICODETEXT. Returns None for an app's "copy line" on an empty selection.
@@ -272,13 +264,11 @@ pub(super) fn render_pending() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     fn is_default_line_copy(format: &str, data: &[u8]) -> bool {
         crate::Config::default()
             .line_copy_markers
             .iter()
-            .any(|(f, m)| f == format && has_marker(data, m))
+            .any(|(f, m)| f == format && crate::has_marker(data, m))
     }
 
     #[test]

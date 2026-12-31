@@ -33,11 +33,24 @@ fn platform(
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn platform(
+    cfg: layoutfix_platform::Config,
+) -> Result<Arc<dyn layoutfix_platform::Platform>, String> {
+    // Connecting to XWayland would work, but only X11 apps are visible through it.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Err("Wayland sessions aren't supported yet; log in to an X11 session.".into());
+    }
+    Ok(Arc::new(
+        layoutfix_platform::X11Platform::new(cfg).map_err(|e| e.to_string())?,
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn platform(
     _: layoutfix_platform::Config,
 ) -> Result<Arc<dyn layoutfix_platform::Platform>, String> {
-    Err("this platform backend isn't implemented yet (Phase 3/4)".into())
+    Err("this platform is not supported".into())
 }
 
 fn register_hotkeys(app: &AppHandle) {

@@ -27,6 +27,11 @@ mod windows;
 #[cfg(windows)]
 pub use crate::windows::WindowsPlatform;
 
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+pub use crate::x11::X11Platform;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Convert clipboard skips text larger than this (UTF-8 bytes).
@@ -112,12 +117,12 @@ pub struct Config {
     /// Embedded terminals, recognized by the focused UIA element (same treatment as `terminals`).
     pub terminal_elements: Vec<ElementRule>,
     /// Clipboard markers an app sets when Ctrl+C with no selection copied the whole line:
-    /// (registered format name, text its data must contain as UTF-8 or UTF-16LE; empty = format
+    /// (registered format or X11 target name, text its data must contain as UTF-8 or UTF-16LE; empty = format
     /// presence is enough).
     /// Such a copy counts as "nothing selected".
     pub line_copy_markers: Vec<(String, String)>,
     /// Try UI Automation before the copy fallback (non-terminals). Off forces the clipboard
-    /// path (tests, apps whose UIA selection is wrong). Terminals always use UIA only.
+    /// path (tests, apps whose UIA selection is wrong). Terminals always use UIA only. Windows only.
     pub uia: bool,
 }
 
@@ -140,11 +145,34 @@ impl Default for Config {
                 "virtualconsoleclass",
                 "tabby.exe",
                 "hyper.exe",
-                // Linux (Phase 3).
+                // Linux: executable or WM_CLASS (Terminator, Guake and others run as python3).
                 "gnome-terminal-server",
+                "gnome-terminal",
+                "ptyxis",
+                "kgx",
+                "org.gnome.console",
                 "konsole",
+                "yakuake",
+                "xfce4-terminal",
+                "mate-terminal",
+                "lxterminal",
+                "qterminal",
+                "deepin-terminal",
+                "terminology",
+                "terminator",
+                "tilix",
+                "guake",
+                "tilda",
                 "xterm",
+                "uxterm",
+                "urxvt",
+                "st",
+                "st-256color",
                 "kitty",
+                "alacritty",
+                "wezterm-gui",
+                "ghostty",
+                "com.mitchellh.ghostty",
             ]
             .map(String::from)
             .to_vec(),
@@ -158,9 +186,14 @@ impl Default for Config {
             }],
             // VS Code: 1.151 puts its data in Chromium's custom MIME format, not a format of its own.
             // Visual Studio / JetBrains: pending an empirical check (ADR 0004).
-            line_copy_markers: ["vscode-editor-data", "Chromium Web Custom MIME Data Format"]
-                .map(|f| (f.into(), "\"isFromEmptySelection\":true".into()))
-                .to_vec(),
+            // The last one is the Linux name of Chromium's format.
+            line_copy_markers: [
+                "vscode-editor-data",
+                "Chromium Web Custom MIME Data Format",
+                "chromium/x-web-custom-data",
+            ]
+            .map(|f| (f.into(), "\"isFromEmptySelection\":true".into()))
+            .to_vec(),
             uia: true,
         }
     }
@@ -178,6 +211,16 @@ impl Config {
             .iter()
             .any(|r| r.matches(process, class, name))
     }
+}
+
+/// Does a line-copy format's data contain the marker, as UTF-8 or UTF-16LE (Chromium's custom
+/// MIME format holds UTF-16)?
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn has_marker(data: &[u8], marker: &str) -> bool {
+    let utf16: Vec<u8> = marker.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    [marker.as_bytes(), &utf16]
+        .iter()
+        .any(|m| data.windows(m.len()).any(|w| w == *m))
 }
 
 #[cfg(test)]

@@ -2063,6 +2063,8 @@ version = "0.1.0"
 dependencies = [
  "layoutfix-core",
  "windows",
+ "x11rb",
+ "xkeysym",
 ]
 
 [[package]]
