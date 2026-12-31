@@ -1,7 +1,7 @@
 //! The fix session: read selection → core → replace, on a worker thread, one at a time.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,11 +11,16 @@ use layoutfix_platform::{LayoutInfo, Platform, Replaced};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::settings::{Settings, VariantSetting};
+use crate::i18n::{platform_error, tr};
+use crate::settings::{pretty_shortcut, Settings, VariantSetting};
 
 pub struct AppState {
     pub platform: Arc<dyn Platform>,
-    pub settings: Settings,
+    pub settings: RwLock<Arc<Settings>>,
+    /// Held while the settings change.
+    pub saving: Mutex<()>,
+    /// The settings window is recording a shortcut; ours are off.
+    pub recording: AtomicBool,
     pub enabled: AtomicBool,
     busy: AtomicBool,
 }
@@ -24,10 +29,17 @@ impl AppState {
     pub fn new(platform: Arc<dyn Platform>, settings: Settings) -> AppState {
         AppState {
             platform,
-            settings,
+            settings: RwLock::new(Arc::new(settings)),
+            saving: Mutex::new(()),
+            recording: AtomicBool::new(false),
             enabled: AtomicBool::new(true),
             busy: AtomicBool::new(false),
         }
+    }
+
+    /// The settings right now. Take one copy per fix, so a change can't affect a running one.
+    pub fn settings(&self) -> Arc<Settings> {
+        self.settings.read().unwrap().clone()
     }
 
     /// Waits (bounded) for an in-flight fix, then lets the platform put the clipboard back.
@@ -95,7 +107,7 @@ fn os_table(p: &dyn Platform, info: &LayoutInfo) -> Option<Layout> {
 /// Picks the layout pair at trigger time (review amendment 5): the foreground window's layout
 /// if it is Persian, else the first Persian layout in GetKeyboardLayoutList order. Bundled
 /// tables only when no matching layout is installed.
-fn build_engine(p: &dyn Platform, s: &Settings) -> Engine {
+pub fn build_engine(p: &dyn Platform, s: &Settings) -> Engine {
     let installed = p.installed_layouts().unwrap_or_default();
     let current = p.current_layout();
     let pick = |lang: &str| {
@@ -126,8 +138,9 @@ fn build_engine(p: &dyn Platform, s: &Settings) -> Engine {
         LayoutPair::new(&en, &fa, PERSIAN_EQUIVALENTS),
         [english(), persian()],
         Options {
-            threshold: s.threshold,
             convert_digits: s.convert_digits,
+            ignored: s.ignored_words.clone(),
+            ..Options::default()
         },
     )
 }
@@ -162,9 +175,10 @@ pub fn trigger(app: &AppHandle, action: Action, from_tray: bool) {
     let app = app.clone();
     thread::spawn(move || {
         let st = app.state::<AppState>();
+        let s = st.settings();
         let r = match action {
-            Action::Fix(mode) => run(&st, &app, mode, from_tray),
-            Action::Clipboard => convert_clipboard(&st, &app),
+            Action::Fix(mode) => run(&st, &app, &s, mode, from_tray),
+            Action::Clipboard => convert_clipboard(&st, &app, &s),
         };
         if let Err(e) = r {
             notify(&app, &e);
@@ -176,33 +190,55 @@ pub fn trigger(app: &AppHandle, action: Action, from_tray: bool) {
 /// Smart mode: clipboard text from terminals is often mixed (`git commit -m "efj nvo,hsj"`), and
 /// the explicit-intent fallback still flips single-script text. Replacing the clipboard is the
 /// intended result.
-fn convert_clipboard(st: &AppState, app: &AppHandle) -> Result<(), String> {
-    let engine = build_engine(st.platform.as_ref(), &st.settings);
+fn convert_clipboard(st: &AppState, app: &AppHandle, s: &Settings) -> Result<(), String> {
+    let engine = build_engine(st.platform.as_ref(), s);
     let changed = st
         .platform
         .convert_clipboard(&|t| engine.fix(t, Mode::Smart).output)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| platform_error(s.language, &e))?;
     if !changed {
-        return Err("Nothing to fix on the clipboard.".into());
+        return Err(tr(s.language, "notice.nothingClipboard", &[]));
     }
-    if st.settings.notify_on_fix {
-        notify(app, "Clipboard converted.");
+    if s.notify_on_fix {
+        notify(app, &tr(s.language, "notice.clipboard", &[]));
     }
     Ok(())
 }
 
-fn run(st: &AppState, app: &AppHandle, mode: Mode, from_tray: bool) -> Result<(), String> {
+fn run(
+    st: &AppState,
+    app: &AppHandle,
+    s: &Settings,
+    mode: Mode,
+    from_tray: bool,
+) -> Result<(), String> {
     let p = st.platform.as_ref();
+    let err = |e| platform_error(s.language, &e);
     if from_tray {
-        p.restore_focus().map_err(|e| e.to_string())?;
+        p.restore_focus().map_err(err)?;
     }
-    if p.foreground_app().is_some_and(|a| a.elevated) {
-        return Err("Can't fix text in a window that runs as administrator.".into());
+    let target = p.foreground_app().unwrap_or_default();
+    if target.is_in(&s.excluded_apps) {
+        debug_log!("excluded app: nothing done");
+        // A hotkey stays silent; a tray click needs an answer.
+        let name = if target.process.is_empty() {
+            &target.class
+        } else {
+            &target.process
+        };
+        return if from_tray {
+            Err(tr(s.language, "notice.excluded", &[("app", name)]))
+        } else {
+            Ok(())
+        };
     }
-    let engine = build_engine(p, &st.settings);
+    if target.elevated {
+        return Err(tr(s.language, "notice.elevated", &[]));
+    }
+    let engine = build_engine(p, s);
     // The session restores the user's clipboard when dropped, on every path below.
-    let Some(sel) = p.read_selection().map_err(|e| e.to_string())? else {
-        return Err("No text selected.".into());
+    let Some(sel) = p.read_selection().map_err(err)? else {
+        return Err(tr(s.language, "notice.noSelection", &[]));
     };
     let fix = engine.fix(sel.text(), mode);
     debug_log!(
@@ -214,33 +250,26 @@ fn run(st: &AppState, app: &AppHandle, mode: Mode, from_tray: bool) -> Result<()
     if !fix.changed {
         drop(sel);
         if fix.notice == Some(Notice::NothingToFix) {
+            let keys = pretty_shortcut(&s.hotkey_flip);
             notify(
                 app,
-                &format!(
-                    "Nothing to fix — use Force flip ({}).",
-                    st.settings.hotkey_flip
-                ),
+                &tr(s.language, "notice.nothing", &[("shortcut", &keys)]),
             );
         }
         return Ok(());
     }
-    match sel
-        .replace(&fix.output, st.settings.inject)
-        .map_err(|e| e.to_string())?
-    {
-        Replaced::CopiedForTerminal => {
-            notify(app, "Converted text copied — paste it into the terminal.")
-        }
+    match sel.replace(&fix.output, s.inject).map_err(err)? {
+        Replaced::CopiedForTerminal => notify(app, &tr(s.language, "notice.terminal", &[])),
         Replaced::InPlace => {
-            if st.settings.switch_layout_after_fix {
+            if s.switch_layout_after_fix {
                 if let Some(t) = fix.target {
                     if let Err(e) = p.switch_input_layout(engine.lang(t)) {
                         debug_log!("layout switch failed: {e}");
                     }
                 }
             }
-            if st.settings.notify_on_fix {
-                notify(app, "Fixed.");
+            if s.notify_on_fix {
+                notify(app, &tr(s.language, "notice.fixed", &[]));
             }
         }
     }

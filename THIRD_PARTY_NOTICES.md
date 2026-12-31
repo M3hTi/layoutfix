@@ -21,3 +21,11 @@
 `crates/core/layouts/*.tsv` were generated on Windows 11 with `ToUnicodeEx` (see
 `spikes/win-clipboard`). They are factual key→character data of the US, Persian (00000429) and
 Persian Standard (00050429) layouts.
+
+## Settings window
+
+- **Design:** colours and control sizes follow the default theme of
+  [GPUI Kit](https://github.com/longbridge/gpui-kit) (Apache-2.0), which is based on
+  [shadcn/ui](https://ui.shadcn.com) (MIT). Values only; no code was copied.
+- **Bundled code:** [React](https://react.dev) and React DOM (MIT), and
+  [`@tauri-apps/api`](https://github.com/tauri-apps/tauri) (MIT or Apache-2.0).

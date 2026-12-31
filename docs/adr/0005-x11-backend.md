@@ -58,7 +58,17 @@ No new third-party crates: `x11rb` and `xkeysym` already come in through the hot
   the hotkey's own key is released.
 - Ctrl+C/V use the key that types that letter in any configured layout, so they work while the
   Persian layout is active and on Dvorak.
-- Type mode binds the characters to unused keycodes for a moment, then unbinds them.
+- With only a Persian layout no key types "c" or "v". Then Ctrl+Insert and Shift+Insert are sent,
+  which mean copy and paste in every layout. (Putting the letter on an unused key for a moment works
+  in GTK and Qt, but Chromium ignores it.)
+- Type mode binds the characters to unused keycodes for a moment, then unbinds those. Every app
+  reloads its keymap after each change: in the test container our tray menu opened about 2 s late
+  after typing 22 characters.
+- **Hotkeys (added in Phase 5)** are grabbed with our own `XGrabKey` code (`x11/hotkeys.rs`), which
+  spec §5.2 allows. The plugin (global-hotkey 0.8, and 0.11 too) looks for a key that *types* the
+  hotkey's letter, and a Persian-only keymap has none. Settings records physical keys, so we look
+  the key up by its xkb position name. That also keeps hotkeys on the same key on Dvorak, and lets
+  them be released after a layout change.
 
 ## Known limits
 
@@ -68,6 +78,9 @@ No new third-party crates: `x11rb` and `xkeysym` already come in through the hot
   Ctrl+C/Ctrl+V. Windows recognizes them through UI Automation; the counterpart here is AT-SPI.
 - Images are kept as PNG when the owner offers PNG; other encodings of the same image are dropped.
 - Formats over 16 MB (the X request limit) aren't restored.
+- In the test container (stalonetray next to xfce4-clipman) our tray icon was missing after a few
+  starts, with the Phase 3 version too. Not reproduced in 256 later starts. Starting the app a second
+  time opens Settings.
 - Wayland sessions are refused: through XWayland we'd only see X11 apps (Phase 4).
 
 ## Not tested
@@ -87,7 +100,7 @@ covered yet:
 ## Tests
 
 `crates/platform/tests/x11/run.sh` runs `tests/x11.rs` on a virtual display in the image built from
-`tests/x11/Dockerfile`, against GTK 3, GTK 4, Qt 6 and xterm (10 tests).
+`tests/x11/Dockerfile`, against GTK 3, GTK 4, Qt 6 and xterm (16 tests).
 
 The tray app was also driven by hand-written scripts, not in the repo, in Chromium: both hotkeys
 with either layout active, NumLock, CapsLock, `--trigger`, nothing selected, every tray item except

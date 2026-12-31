@@ -1,3 +1,21 @@
+use std::path::Path;
+
 fn main() {
-    tauri_build::build()
+    // Tauri needs this folder to compile; without a UI build, `cargo test` gets a placeholder.
+    let dist = Path::new("../ui/dist");
+    if !dist.join("index.html").exists() {
+        std::fs::create_dir_all(dist).expect("create ui/dist");
+        std::fs::write(
+            dist.join("index.html"),
+            "<!doctype html><title>layoutfix</title>Run: npm --prefix ui run build",
+        )
+        .expect("write the placeholder page");
+    }
+    println!("cargo:rerun-if-changed=../ui/dist");
+    let commands = &["load", "save", "set_autostart", "preview", "record_hotkeys"];
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(commands)),
+    )
+    .expect("tauri build script");
 }

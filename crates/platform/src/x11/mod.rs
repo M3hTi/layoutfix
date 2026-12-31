@@ -4,10 +4,13 @@
 //! the clipboard while we own it and remembers the last active window for tray-menu actions.
 
 mod clipboard;
+mod hotkeys;
 mod keymap;
 
+pub use hotkeys::{HotkeyError, X11Hotkeys};
+
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,7 +38,7 @@ fn os(e: impl std::fmt::Display) -> Error {
 }
 
 pub struct X11Platform {
-    cfg: Config,
+    cfg: RwLock<Arc<Config>>,
     root: Window,
     clip: Clipboard,
     /// The user's clipboard while a session has changed it. Restored when the session ends
@@ -86,7 +89,7 @@ impl X11Platform {
             )
             .map_err(os)?;
         let platform = X11Platform {
-            cfg,
+            cfg: RwLock::new(Arc::new(cfg)),
             root,
             clip: Clipboard {
                 conn: Arc::new(conn),
@@ -111,6 +114,29 @@ impl X11Platform {
             .map_err(os)?;
         plog!("platform ready: owner window {owner_window:#x}");
         Ok(platform)
+    }
+
+    fn cfg(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
+    }
+
+    fn app_of(&self, w: Window) -> Option<AppId> {
+        let class = self
+            .conn()
+            .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+            .ok()?
+            .reply()
+            .ok()?
+            .value;
+        // `instance \0 class \0`
+        let class = class.split(|b| *b == 0).nth(1).unwrap_or_default();
+        Some(AppId {
+            process: window_pid(self.conn(), w, &self.clip.atoms)
+                .map(process_name)
+                .unwrap_or_default(),
+            class: String::from_utf8_lossy(class).into_owned(),
+            elevated: false,
+        })
     }
 
     fn conn(&self) -> &RustConnection {
@@ -149,7 +175,7 @@ impl X11Platform {
             return Ok(None);
         }
         self.clip
-            .fetch_text(AtomEnum::PRIMARY.into(), self.cfg.copy_timeout)
+            .fetch_text(AtomEnum::PRIMARY.into(), self.cfg().copy_timeout)
     }
 
     // ------------------------------------------------------------ keys
@@ -216,7 +242,8 @@ impl X11Platform {
         Ok((min, map))
     }
 
-    /// Ctrl + the key that types `letter` in any configured layout.
+    /// Ctrl + the key that types `letter` ('c' or 'v') in any configured layout. With only a
+    /// Persian layout there is none; Ctrl+Insert and Shift+Insert do the same in any layout.
     fn send_ctrl(&self, letter: char) -> Result<()> {
         let (min, map) = self.keyboard_mapping()?;
         let find = |sym: Keysym| {
@@ -224,18 +251,18 @@ impl X11Platform {
                 .chunks(map.keysyms_per_keycode as usize)
                 .position(|k| k.contains(&sym.raw()))
                 .map(|i| min + i as u8)
+                .ok_or_else(|| Error::Os(format!("no {sym:?} key in the keymap")))
         };
-        let ctrl = find(Keysym::Control_L)
-            .ok_or_else(|| Error::Os("no Control key in the keymap".into()))?;
-        let key = find(Keysym::from_char(letter)).ok_or_else(|| {
-            Error::Os(
-                "No installed layout has Latin letters, so Ctrl+C/Ctrl+V can't be sent.".into(),
-            )
-        })?;
-        self.key(ctrl, true)?;
+        let (modifier, key) = match find(Keysym::from_char(letter)) {
+            Ok(key) => (Keysym::Control_L, key),
+            Err(_) if letter == 'c' => (Keysym::Control_L, find(Keysym::Insert)?),
+            Err(_) => (Keysym::Shift_L, find(Keysym::Insert)?),
+        };
+        let modifier = find(modifier)?;
+        self.key(modifier, true)?;
         self.key(key, true)?;
         self.key(key, false)?;
-        self.key(ctrl, false)?;
+        self.key(modifier, false)?;
         self.sync()
     }
 
@@ -253,6 +280,7 @@ impl X11Platform {
             return Err(Error::Os("no unused keycode to type with".into()));
         }
         let mut rest: &[char] = &text.chars().collect::<Vec<_>>();
+        let mut used = 0;
         let result = (|| {
             while !rest.is_empty() {
                 // The longest run whose distinct characters fit in the unused keycodes.
@@ -267,6 +295,7 @@ impl X11Platform {
                     }
                     n += 1;
                 }
+                used = used.max(distinct.len());
                 for (c, code) in distinct.iter().zip(&free) {
                     self.bind(*code, Keysym::from_char(*c).raw())?;
                 }
@@ -285,7 +314,8 @@ impl X11Platform {
             }
             Ok(())
         })();
-        for code in &free {
+        // Only the used ones: every app reloads its keymap after each change.
+        for code in &free[..used] {
             self.bind(*code, 0)?;
         }
         self.sync()?;
@@ -313,7 +343,7 @@ impl X11Platform {
 
     fn restore_saved(&self) {
         if let Some(s) = self.saved.lock().unwrap().take() {
-            if self.cfg.restore_clipboard {
+            if self.cfg().restore_clipboard {
                 let n = s.len();
                 match self.clip.restore(s) {
                     Ok(()) => plog!("clipboard restore ({n} formats): ok"),
@@ -333,14 +363,14 @@ impl X11Platform {
         // looks like a copy.
         if !self
             .clip
-            .wait_owner(&|w| self.same_client(w, app), self.cfg.copy_timeout)?
+            .wait_owner(&|w| self.same_client(w, app), self.cfg().copy_timeout)?
         {
-            plog!("copy: nothing copied within {:?}", self.cfg.copy_timeout);
+            plog!("copy: nothing copied within {:?}", self.cfg().copy_timeout);
             self.saved.lock().unwrap().take(); // still the user's: nothing to restore
             return Ok(None);
         }
-        for (format, marker) in &self.cfg.line_copy_markers {
-            if let Some(data) = self.clip.fetch_named(format, self.cfg.copy_timeout)? {
+        for (format, marker) in &self.cfg().line_copy_markers {
+            if let Some(data) = self.clip.fetch_named(format, self.cfg().copy_timeout)? {
                 if marker.is_empty() || crate::has_marker(&data, marker) {
                     plog!("copy: a line-copy marker matched, treating it as no selection");
                     return Ok(None);
@@ -349,7 +379,7 @@ impl X11Platform {
         }
         let text = self
             .clip
-            .fetch_text(self.clip.atoms.CLIPBOARD, self.cfg.copy_timeout)?;
+            .fetch_text(self.clip.atoms.CLIPBOARD, self.cfg().copy_timeout)?;
         plog!(
             "copy: got {:?} chars after {:?}",
             text.as_ref().map(|s| s.chars().count()),
@@ -419,7 +449,7 @@ impl Platform for X11Platform {
     fn read_selection(&self) -> Result<Option<Box<dyn SelectionSession + '_>>> {
         self.wait_keys_released(Duration::from_millis(1500))?;
         let app = self.foreground_app().unwrap_or_default();
-        let terminal = self.cfg.is_terminal(&app);
+        let terminal = self.cfg().is_terminal(&app);
         plog!(
             "read: foreground {} / {}, terminal={terminal}",
             app.process,
@@ -495,23 +525,18 @@ impl Platform for X11Platform {
     }
 
     fn foreground_app(&self) -> Option<AppId> {
-        let w = self.focus_window().ok()?;
-        let class = self
-            .conn()
-            .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
-            .ok()?
-            .reply()
-            .ok()?
-            .value;
-        // `instance \0 class \0`
-        let class = class.split(|b| *b == 0).nth(1).unwrap_or_default();
-        Some(AppId {
-            process: window_pid(self.conn(), w, &self.clip.atoms)
-                .map(process_name)
-                .unwrap_or_default(),
-            class: String::from_utf8_lossy(class).into_owned(),
-            elevated: false,
-        })
+        self.app_of(self.focus_window().ok()?)
+    }
+
+    fn last_app(&self) -> Option<AppId> {
+        match self.last_active.load(Ordering::SeqCst) {
+            NONE => None,
+            w => self.app_of(w),
+        }
+    }
+
+    fn configure(&self, cfg: Config) {
+        *self.cfg.write().unwrap() = Arc::new(cfg);
     }
 
     fn restore_focus(&self) -> Result<()> {

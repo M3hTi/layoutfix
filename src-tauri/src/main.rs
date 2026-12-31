@@ -2,16 +2,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fix;
+mod hotkeys;
+mod i18n;
 mod settings;
+mod tray;
+mod ui;
 
 use std::sync::Arc;
 
-use fix::{debug_log, notify, trigger, Action, AppState};
+use fix::{notify, trigger, Action, AppState};
 use layoutfix_core::Mode;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, RunEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri::{Manager, RunEvent};
 
 /// `--trigger smart|flip|clipboard` from a second instance (spec: Wayland fallback, scripting).
 fn trigger_arg(args: &[String]) -> Option<Action> {
@@ -53,98 +54,49 @@ fn platform(
     Err("this platform is not supported".into())
 }
 
-fn register_hotkeys(app: &AppHandle) {
-    let st = app.state::<AppState>();
-    let hotkeys = [
-        (
-            Some(st.settings.hotkey_smart.clone()),
-            Action::Fix(Mode::Smart),
-        ),
-        (
-            Some(st.settings.hotkey_flip.clone()),
-            Action::Fix(Mode::Flip),
-        ),
-        (st.settings.hotkey_clipboard.clone(), Action::Clipboard),
-    ];
-    for (keys, action) in hotkeys.into_iter().filter_map(|(k, a)| Some((k?, a))) {
-        let r = app
-            .global_shortcut()
-            .on_shortcut(keys.as_str(), move |app, _, ev| {
-                if ev.state == ShortcutState::Pressed {
-                    trigger(app, action, false);
-                }
-            });
-        match r {
-            Ok(()) => debug_log!("hotkey {keys} registered"),
-            Err(e) => {
-                debug_log!("hotkey {keys} failed: {e}");
-                notify(
-                    app,
-                    &format!("Couldn't register {keys} (another app may use it): {e}"),
-                );
-            }
-        }
-    }
-}
-
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let enabled = CheckMenuItem::with_id(app, "enabled", "Enabled", true, true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &enabled,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "fix", "Fix selection", true, None::<&str>)?,
-            &MenuItem::with_id(app, "flip", "Force flip", true, None::<&str>)?,
-            &MenuItem::with_id(app, "clipboard", "Convert clipboard", true, None::<&str>)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
-        ],
-    )?;
-    TrayIconBuilder::with_id("main")
-        .icon(app.default_window_icon().cloned().expect("bundled icon"))
-        .tooltip("layoutfix — select text, press Ctrl+Alt+Space")
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(move |app, ev| match ev.id().as_ref() {
-            "enabled" => {
-                let on = enabled.is_checked().unwrap_or(true);
-                app.state::<AppState>()
-                    .enabled
-                    .store(on, std::sync::atomic::Ordering::SeqCst);
-            }
-            "fix" => trigger(app, Action::Fix(Mode::Smart), true),
-            "flip" => trigger(app, Action::Fix(Mode::Flip), true),
-            "clipboard" => trigger(app, Action::Clipboard, true),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .build(app)?;
-    Ok(())
-}
-
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(action) = trigger_arg(&args) {
                 trigger(app, action, false);
+            } else if !args.iter().any(|a| a == "--trigger") {
+                // Started again: the way to Settings on desktops that hide tray icons.
+                ui::open(app);
             }
         }))
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let settings = settings::Settings::default();
-            let platform = platform(settings.platform.clone())?;
-            app.manage(AppState::new(platform, settings));
+            let app = app.handle();
+            let settings = ui::load_settings(app);
+            let platform = platform(settings.platform_config())?;
+            app.manage(AppState::new(platform, settings.clone()));
+            hotkeys::init(app)?;
             std::thread::spawn(fix::warm_up);
-            build_tray(app.handle())?;
-            register_hotkeys(app.handle());
+            tray::build(app, &settings)?;
+            for (_, keys, why) in hotkeys::register_missing(app, &settings) {
+                let keys = settings::pretty_shortcut(&keys);
+                let text = i18n::tr(
+                    settings.language,
+                    why.message("notice.shortcut", "notice.shortcutFailed"),
+                    &[("shortcut", &keys)],
+                );
+                notify(app, &text);
+            }
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            ui::load,
+            ui::save,
+            ui::set_autostart,
+            ui::preview,
+            ui::record_hotkeys
+        ])
         .build(tauri::generate_context!())
         .expect("failed to build layoutfix");
     app.run(|app, ev| match ev {
-        // Tray-only: keep running with no windows.
+        // Keep running in the tray with no windows.
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),

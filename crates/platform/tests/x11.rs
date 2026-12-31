@@ -5,13 +5,16 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use layoutfix_core::layout::{Layout, LayoutPair, FA_LEGACY, FA_STANDARD, PERSIAN_EQUIVALENTS, US};
 use layoutfix_core::{english, persian, Engine, Mode, Options};
-use layoutfix_platform::{Config, InjectMethod, Platform, Replaced, X11Platform};
+use layoutfix_platform::{
+    Config, HotkeyError, InjectMethod, Platform, Replaced, X11Hotkeys, X11Platform,
+};
 
 /// One display, one focus, one clipboard: run one test at a time.
 static DISPLAY: Mutex<()> = Mutex::new(());
@@ -157,18 +160,9 @@ fn json_string(line: &str) -> String {
 }
 
 fn activate(title: &str) {
-    run(
-        "timeout",
-        &[
-            "20",
-            "xdotool",
-            "search",
-            "--sync",
-            "--onlyvisible",
-            "--name",
-            title,
-        ],
-    );
+    // xdotool gives up when another window closes while it searches.
+    let search = format!("until xdotool search --sync --onlyvisible --name {title}; do :; done");
+    run("timeout", &["20", "sh", "-c", &search]);
     sleep(Duration::from_millis(700));
     run(
         "timeout",
@@ -366,6 +360,168 @@ fn ignores_a_clipboard_manager() {
     assert!(p.read_selection().unwrap().is_none());
     manager.join().unwrap();
     assert_eq!(clipboard("UTF8_STRING"), b"KEEP");
+}
+
+/// The settings window changes the configuration while the app runs.
+#[test]
+#[ignore = "needs a display of its own; run in tests/x11/"]
+fn new_settings_apply_to_the_next_read() {
+    let _d = display();
+    let p = X11Platform::new(Config::default()).unwrap();
+    let mut app = App::start("gtk3");
+    app.set("sghl");
+    set_clipboard("UTF8_STRING", b"KEEP");
+    let last = p.last_app().expect("the test app was active");
+    assert_eq!(last, p.foreground_app().unwrap());
+    assert!(!last.process.is_empty());
+
+    let mut cfg = Config::default();
+    cfg.terminals.push(last.process);
+    p.configure(cfg);
+    // Read with Ctrl+C, this would be "sghl". Text selected by a script isn't in PRIMARY, so the
+    // terminal path has nothing to read.
+    let Err(e) = p.read_selection() else {
+        panic!("the app wasn't treated as a terminal");
+    };
+    assert!(e.to_string().contains("Select the text"), "{e}");
+    assert_eq!(clipboard("UTF8_STRING"), b"KEEP");
+}
+
+/// No key types a Latin letter then, so Ctrl+C and Ctrl+V can't be sent.
+#[test]
+#[ignore = "needs a display of its own; run in tests/x11/"]
+fn fixes_text_with_only_a_persian_layout() {
+    let _d = display();
+    for kind in ["gtk3", "gtk4", "qt6"] {
+        for method in [InjectMethod::Paste, InjectMethod::Type] {
+            eprintln!("--- {kind}, {method:?}");
+            setxkbmap("us,ir", ",");
+            let mut app = App::start(kind);
+            set_clipboard("UTF8_STRING", b"KEEP");
+            app.set("sghl");
+            keys(&["ctrl+a"]);
+            setxkbmap("ir", "");
+            sleep(Duration::from_millis(300));
+            let keymap = keysyms();
+            let p = X11Platform::new(Config::default()).unwrap();
+            let sel = p.read_selection().unwrap().expect("a selection");
+            assert_eq!(sel.text(), "sghl");
+            sel.replace("سلام", method).unwrap();
+            app.expect("سلام");
+            assert_eq!(clipboard("UTF8_STRING"), b"KEEP");
+            assert_eq!(keysyms(), keymap, "keymap not restored");
+        }
+    }
+}
+
+fn keysyms() -> Vec<u32> {
+    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
+    let (conn, _) = x11rb::connect(None).unwrap();
+    let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+    let map = conn.get_keyboard_mapping(min, max - min + 1).unwrap();
+    let mut syms = map.reply().unwrap().keysyms;
+    syms.retain(|s| *s != 0);
+    syms
+}
+
+const K: &str = "45"; // the physical K key
+
+fn press(hotkey: &str) {
+    run("xdotool", &["key", "--delay", "30", hotkey]);
+    sleep(Duration::from_millis(100));
+}
+
+/// A registered hotkey and how often it ran.
+fn counted(h: &X11Hotkeys, keys: &str) -> Arc<AtomicUsize> {
+    let n = Arc::new(AtomicUsize::new(0));
+    let m = n.clone();
+    h.register(keys, move || {
+        m.fetch_add(1, Ordering::SeqCst);
+    })
+    .unwrap_or_else(|e| panic!("{keys}: {e:?}"));
+    assert!(h.is_registered(keys));
+    n
+}
+
+#[test]
+#[ignore = "needs a display of its own; run in tests/x11/"]
+fn hotkeys_work_with_any_layout() {
+    let _d = display();
+    let h = X11Hotkeys::new().unwrap();
+    for (layouts, variants) in [
+        ("us,ir", ","),
+        ("ir", ""),
+        ("ir", "winkeys"),
+        ("us", "dvorak"),
+    ] {
+        eprintln!("--- {layouts} {variants}");
+        setxkbmap(layouts, variants);
+        let n = counted(&h, "control+alt+KeyK");
+        let ran = || n.swap(0, Ordering::SeqCst);
+        press(&format!("ctrl+alt+{K}"));
+        assert_eq!(ran(), 1);
+        press(&format!("ctrl+{K}"));
+        press(&format!("ctrl+alt+shift+{K}"));
+        assert_eq!(ran(), 0, "ran with other modifiers");
+        for lock in ["Num_Lock", "Caps_Lock"] {
+            press(lock);
+            press(&format!("ctrl+alt+{K}"));
+            press(lock);
+            assert_eq!(ran(), 1, "{lock} on");
+        }
+        h.unregister("control+alt+KeyK");
+        press(&format!("ctrl+alt+{K}"));
+        assert_eq!(ran(), 0, "still active");
+    }
+}
+
+#[test]
+#[ignore = "needs a display of its own; run in tests/x11/"]
+fn held_hotkey_runs_once() {
+    let _d = display();
+    let h = X11Hotkeys::new().unwrap();
+    let n = counted(&h, "control+alt+KeyK");
+    run(
+        "xdotool",
+        &["keydown", "ctrl", "keydown", "alt", "keydown", K],
+    );
+    sleep(Duration::from_millis(1200)); // key repeat starts after 660 ms
+    run("xdotool", &["keyup", K, "keyup", "alt", "keyup", "ctrl"]);
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+}
+
+/// The layout can change while the app runs, and the hotkey must still be released later.
+#[test]
+#[ignore = "needs a display of its own; run in tests/x11/"]
+fn hotkeys_survive_a_layout_change() {
+    let _d = display();
+    let h = X11Hotkeys::new().unwrap();
+    let n = counted(&h, "control+alt+KeyK");
+    setxkbmap("ir", "");
+    press(&format!("ctrl+alt+{K}"));
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+    h.unregister_all();
+    assert!(!h.is_registered("control+alt+KeyK"));
+    let other = X11Hotkeys::new().unwrap();
+    counted(&other, "control+alt+KeyK");
+}
+
+#[test]
+#[ignore = "needs a display of its own; run in tests/x11/"]
+fn refused_hotkeys_say_why() {
+    let _d = display();
+    setxkbmap("ir", "");
+    let (h, other) = (X11Hotkeys::new().unwrap(), X11Hotkeys::new().unwrap());
+    let n = counted(&other, "control+alt+KeyK");
+    assert_eq!(
+        h.register("control+alt+KeyK", || ()),
+        Err(HotkeyError::Taken)
+    );
+    assert!(!h.is_registered("control+alt+KeyK"));
+    press(&format!("ctrl+alt+{K}"));
+    assert_eq!(n.load(Ordering::SeqCst), 1, "the other program lost it");
+    let e = h.register("control+alt+NumpadEqual1", || ());
+    assert!(matches!(e, Err(HotkeyError::Failed(_))), "{e:?}");
 }
 
 /// xterm: read from PRIMARY, result on the clipboard, nothing typed into the terminal.

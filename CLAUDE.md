@@ -2,7 +2,8 @@
 
 Cross-platform Persian ⇄ English keyboard-layout fixer (Tauri v2 tray app). The spec is in
 `layoutfix-claude-code-prompt_1.md`. Decisions are in `docs/adr/` (0001 architecture with
-binding review amendments, 0002 Wayland, still Proposed, 0003 detection, 0004 Windows backend, 0005 X11 backend).
+binding review amendments, 0002 Wayland, still Proposed, 0003 detection, 0004 Windows backend, 0005 X11 backend,
+0006 settings window).
 
 ## Layout
 
@@ -13,9 +14,13 @@ binding review amendments, 0002 Wayland, still Proposed, 0003 detection, 0004 Wi
 - `crates/platform`: `Platform` trait + Windows and Linux X11 backends. A selection is an RAII
   `SelectionSession`: dropping it restores the user's clipboard. Terminals get no synthesized
   keystrokes at all (read via UIA on Windows, PRIMARY on X11; result left on the clipboard).
-- `src-tauri/`: tray-only app (hotkeys, `--trigger`, notifications). Settings are defaults until Phase 5.
+- `src-tauri/`: tray app (hotkeys, `--trigger`, notifications) and settings. Rust owns, checks and
+  stores every setting (`settings.rs`); the window only calls the commands in `ui.rs`. Hotkeys use
+  the Tauri plugin on Windows and `X11Hotkeys` (by physical key) on X11.
+- `ui/`: settings window (React, TypeScript, plain CSS, no UI libraries). All strings are in
+  `ui/src/locales/{en,fa}.json`, shared with Rust. CSS uses logical properties only (RTL).
 - `spikes/`: Phase-0 throwaway crates, standalone and outside the workspace. Don't depend on them.
-- Coming later: `ui/` (Phase 5), Wayland (Phase 4, after ADR 0002 is approved).
+- Coming later: Wayland (Phase 4, after ADR 0002 is approved).
 
 ## Commands
 
@@ -23,6 +28,8 @@ binding review amendments, 0002 Wayland, still Proposed, 0003 detection, 0004 Wi
 cargo test --workspace                                   # unit + golden + round-trip
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+npm --prefix ui ci && npm --prefix ui run build           # settings window; before cargo run/build
+npm --prefix ui test                                     # type check + shortcut tests
 cargo run -p layoutfix-cli -- convert --explain "ld o,hil"
 cargo test -p layoutfix-platform --test windows -- --ignored --nocapture   # focused desktop only
 docker build -t layoutfix-x11-test crates/platform/tests/x11                # X11 test image (once)

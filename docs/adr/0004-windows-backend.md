@@ -123,6 +123,8 @@ for tests and broken-UIA apps).
   until Phase 5.
 - `layoutfix --trigger smart|flip|clipboard` is forwarded by tauri-plugin-single-instance.
 - `LAYOUTFIX_HOTKEY_CLIPBOARD` sets a Convert clipboard hotkey (unset by default) until Phase 5.
+- **Phase 5:** the `LAYOUTFIX_HOTKEY_*` variables are gone; hotkeys are set in the settings window
+  (ADR 0006).
 - One fix at a time on a worker thread. Dictionaries warm up on a background thread at startup.
 - Logs are on in debug builds, or with `LAYOUTFIX_LOG=1`: events and timings only, never text.
 

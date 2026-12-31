@@ -237,6 +237,44 @@ fn variant_digits() {
 }
 
 #[test]
+fn ignored_words() {
+    let with = |ignored: &[&str]| {
+        engine(
+            Standard,
+            Options {
+                ignored: ignored.iter().map(|w| w.to_string()).collect(),
+                ..Options::default()
+            },
+        )
+    };
+    let smart = |e: &layoutfix_core::Engine, t: &str| e.fix(t, Mode::Smart).output;
+    let none = with(&[]);
+    let e = with(&["xkcd", "node.js", "C++", "سلام"]);
+    // Without the list these flip, alone and next to other text.
+    assert_ne!(smart(&none, "xkcd"), "xkcd");
+    for t in [
+        "xkcd", "XKCD", "(xkcd)", "xkcd,", "xkcd؟", "node.js", "c++", "سلام",
+    ] {
+        let fix = e.fix(t, Mode::Smart);
+        assert_eq!((fix.output.as_str(), fix.changed), (t, false), "{t}");
+        assert_eq!(
+            fix.notice,
+            Some(layoutfix_core::Notice::NothingToFix),
+            "{t}"
+        );
+    }
+    // The words around it are still fixed, and it doesn't stop them.
+    assert_eq!(smart(&e, "sghl xkcd nvl"), "سلام xkcd درم");
+    // Only whole words match.
+    assert_eq!(smart(&e, "xkcds"), smart(&none, "xkcds"));
+    // Force flip is an explicit request.
+    assert_eq!(
+        e.fix("xkcd", Mode::Flip).output,
+        none.fix("xkcd", Mode::Flip).output
+    );
+}
+
+#[test]
 fn variant_shift_layer() {
     let mut g = G::default();
     // Shift+I is `]` on legacy and shadda on Standard.

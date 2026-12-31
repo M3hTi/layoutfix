@@ -30,7 +30,7 @@ pub use crate::windows::WindowsPlatform;
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
-pub use crate::x11::X11Platform;
+pub use crate::x11::{HotkeyError, X11Hotkeys, X11Platform};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -83,6 +83,16 @@ pub struct AppId {
     pub class: String,
     /// The target runs with higher integrity than us: we can't inject into it (UIPI).
     pub elevated: bool,
+}
+
+impl AppId {
+    /// Is this app in a list of lower-case process names and window classes?
+    pub fn is_in(&self, names: &[String]) -> bool {
+        let class = self.class.to_lowercase();
+        names
+            .iter()
+            .any(|n| !n.is_empty() && (*n == self.process || *n == class))
+    }
 }
 
 /// Matches the focused UI Automation element of an embedded terminal (VS Code's xterm.js
@@ -201,9 +211,7 @@ impl Default for Config {
 
 impl Config {
     pub fn is_terminal(&self, app: &AppId) -> bool {
-        self.terminals
-            .iter()
-            .any(|t| *t == app.process || *t == app.class.to_lowercase())
+        app.is_in(&self.terminals)
     }
 
     pub fn is_terminal_element(&self, process: &str, class: &str, name: &str) -> bool {
@@ -221,32 +229,6 @@ pub(crate) fn has_marker(data: &[u8], marker: &str) -> bool {
     [marker.as_bytes(), &utf16]
         .iter()
         .any(|m| data.windows(m.len()).any(|w| w == *m))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_rules() {
-        let c = Config::default();
-        assert!(c.is_terminal_element("code.exe", "xterm-helper-textarea", "Terminal 1, pwsh"));
-        assert!(c.is_terminal_element("code.exe", "xterm-helper-textarea", "ترمینال ۱"));
-        // VS Code's "Terminal" menu-bar button is not a terminal.
-        assert!(!c.is_terminal_element("code.exe", "menubar-menu-button", "Terminal"));
-        let conhost = AppId {
-            process: "cmd.exe".into(),
-            class: "ConsoleWindowClass".into(),
-            elevated: false,
-        };
-        assert!(c.is_terminal(&conhost));
-        let notepad = AppId {
-            process: "notepad.exe".into(),
-            class: "Notepad".into(),
-            elevated: false,
-        };
-        assert!(!c.is_terminal(&notepad));
-    }
 }
 
 /// What `SelectionSession::replace` did.
@@ -284,10 +266,44 @@ pub trait Platform: Send + Sync {
     /// not uploaded to the cloud clipboard). No keystrokes and no restore: replacing the
     /// clipboard is the intended result. Ok(false) if `convert` changed nothing.
     fn convert_clipboard(&self, convert: &dyn Fn(&str) -> String) -> Result<bool>;
+    /// The app `restore_focus` would return to.
+    fn last_app(&self) -> Option<AppId> {
+        None
+    }
+    /// Applies new settings, starting with the next call.
+    fn configure(&self, cfg: Config);
     /// Re-activate the window that was in front before our tray menu took focus.
     fn restore_focus(&self) -> Result<()> {
         Ok(())
     }
     /// Call before exiting: puts back the user's clipboard if a session is still in flight.
     fn shutdown(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_rules() {
+        let c = Config::default();
+        assert!(c.is_terminal_element("code.exe", "xterm-helper-textarea", "Terminal 1, pwsh"));
+        assert!(c.is_terminal_element("code.exe", "xterm-helper-textarea", "ترمینال ۱"));
+        // VS Code's "Terminal" menu-bar button is not a terminal.
+        assert!(!c.is_terminal_element("code.exe", "menubar-menu-button", "Terminal"));
+        let conhost = AppId {
+            process: "cmd.exe".into(),
+            class: "ConsoleWindowClass".into(),
+            elevated: false,
+        };
+        assert!(c.is_terminal(&conhost));
+        // A window without a readable process or class is in no list, not even one with a blank entry.
+        assert!(!AppId::default().is_in(&[String::new()]));
+        let notepad = AppId {
+            process: "notepad.exe".into(),
+            class: "Notepad".into(),
+            elevated: false,
+        };
+        assert!(!c.is_terminal(&notepad));
+    }
 }

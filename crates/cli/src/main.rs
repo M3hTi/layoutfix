@@ -72,6 +72,7 @@ fn main() {
                 Options {
                     threshold,
                     convert_digits: !no_digits,
+                    ..Options::default()
                 },
             );
             let fix = eng.fix(&text, if force { Mode::Flip } else { Mode::Smart });

@@ -14,12 +14,14 @@ pub enum Mode {
     Flip,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Flip when score(converted) − score(original) exceeds this.
     pub threshold: f32,
     /// Convert digits that sit inside a converted segment.
     pub convert_digits: bool,
+    /// Words smart mode never converts, matched as typed and ignoring case.
+    pub ignored: Vec<String>,
 }
 
 impl Default for Options {
@@ -27,6 +29,7 @@ impl Default for Options {
         Options {
             threshold: 2.0,
             convert_digits: true,
+            ignored: Vec::new(),
         }
     }
 }
@@ -45,7 +48,7 @@ pub enum Kind {
     Number,
     /// Chars that are letters on the other layout but no letters here (e.g. a lone `]`).
     Punct,
-    /// URL or e-mail: never converted in smart mode.
+    /// URL, e-mail or ignored word: never converted in smart mode.
     Protected,
 }
 
@@ -168,7 +171,7 @@ impl Engine {
                     kind: Kind::Space,
                     core: (i, end),
                 });
-            } else if is_url_or_email(&text[i..end]) {
+            } else if is_url_or_email(&text[i..end]) || self.is_ignored(&text[i..end]) {
                 toks.push(Tok {
                     start: i,
                     end,
@@ -181,6 +184,20 @@ impl Engine {
             i = end;
         }
         toks
+    }
+
+    /// Is this chunk an ignored word, with or without punctuation around it?
+    fn is_ignored(&self, chunk: &str) -> bool {
+        if self.options.ignored.is_empty() {
+            return false;
+        }
+        let whole = chunk.to_lowercase();
+        let bare = whole.trim_matches(|c: char| !c.is_alphanumeric());
+        self.options
+            .ignored
+            .iter()
+            .map(|w| w.to_lowercase())
+            .any(|w| w == whole || w == bare)
     }
 
     fn is_letter(&self, c: char) -> bool {

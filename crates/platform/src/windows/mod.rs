@@ -10,7 +10,7 @@
 mod clipboard;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,7 +45,7 @@ use clipboard::Snapshot;
 static LAST_FG: AtomicUsize = AtomicUsize::new(0);
 
 pub struct WindowsPlatform {
-    cfg: Config,
+    cfg: RwLock<Arc<Config>>,
     /// Message-only window (HWND as usize) on the platform thread.
     owner: usize,
     /// The user's clipboard while a session has changed it. Restored when the session ends
@@ -68,10 +68,14 @@ impl WindowsPlatform {
             cfg.terminal_elements.len()
         );
         Ok(WindowsPlatform {
-            cfg,
+            cfg: RwLock::new(Arc::new(cfg)),
             owner,
             saved: Mutex::new(None),
         })
+    }
+
+    fn cfg(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
     }
 
     fn owner(&self) -> HWND {
@@ -92,7 +96,7 @@ impl WindowsPlatform {
     /// Puts the user's clipboard back (if that setting is on) and forgets the snapshot.
     fn restore_saved(&self) {
         if let Some(s) = self.saved.lock().unwrap().take() {
-            if self.cfg.restore_clipboard {
+            if self.cfg().restore_clipboard {
                 match clipboard::restore(&s) {
                     Ok(()) => plog!("clipboard restore ({} formats): ok", s.len()),
                     Err(e) => plog!("clipboard restore ({} formats) FAILED: {e}", s.len()),
@@ -110,10 +114,10 @@ impl WindowsPlatform {
         send_shortcut(b'C');
         let t = Instant::now();
         let mut changed_at = None;
-        while t.elapsed() < self.cfg.copy_timeout {
+        while t.elapsed() < self.cfg().copy_timeout {
             if clipboard::sequence() != seq {
                 changed_at.get_or_insert(t.elapsed());
-                if let Some(s) = clipboard::read_text(&self.cfg.line_copy_markers)? {
+                if let Some(s) = clipboard::read_text(&self.cfg().line_copy_markers)? {
                     plog!(
                         "copy: got {} chars after {:?}",
                         s.chars().count(),
@@ -126,7 +130,7 @@ impl WindowsPlatform {
         }
         plog!(
             "copy: no text within {:?} (clipboard seq changed: {:?}, now {})",
-            self.cfg.copy_timeout,
+            self.cfg().copy_timeout,
             changed_at,
             clipboard::sequence()
         );
@@ -253,12 +257,12 @@ impl Platform for WindowsPlatform {
             return Err(Error::Os("the target window runs as administrator".into()));
         }
         let focus = uia_focus();
-        let terminal = self.cfg.is_terminal(&app)
+        let terminal = self.cfg().is_terminal(&app)
             || focus.as_ref().is_some_and(|f| {
-                self.cfg
+                self.cfg()
                     .is_terminal_element(&app.process, &f.class, &f.name)
             });
-        plog!("read: terminal={terminal}, uia enabled={}", self.cfg.uia);
+        plog!("read: terminal={terminal}, uia enabled={}", self.cfg().uia);
         if terminal {
             // No synthesized keystrokes in terminals, not even for reading: Ctrl+C with nothing
             // selected sends SIGINT, and conhost doesn't treat Ctrl+Shift+C as copy.
@@ -281,7 +285,7 @@ impl Platform for WindowsPlatform {
             text: String::new(),
             terminal: false,
         };
-        let uia = if self.cfg.uia {
+        let uia = if self.cfg().uia {
             focus.and_then(|f| f.selection)
         } else {
             None
@@ -387,6 +391,15 @@ impl Platform for WindowsPlatform {
     fn foreground_app(&self) -> Option<AppId> {
         let hwnd = unsafe { GetForegroundWindow() };
         (!hwnd.is_invalid()).then(|| app_of(hwnd))
+    }
+
+    fn last_app(&self) -> Option<AppId> {
+        let hwnd = HWND(LAST_FG.load(Ordering::SeqCst) as *mut _);
+        (!hwnd.is_invalid() && unsafe { IsWindow(Some(hwnd)) }.as_bool()).then(|| app_of(hwnd))
+    }
+
+    fn configure(&self, cfg: Config) {
+        *self.cfg.write().unwrap() = Arc::new(cfg);
     }
 
     fn restore_focus(&self) -> Result<()> {
