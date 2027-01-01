@@ -22,7 +22,7 @@
   "platform.clipboardBig": "متن کلیپ‌بورد بیشتر از ۱۰۰ کیلوبایت است و تبدیل نشد.",
   "platform.terminalSelection": "متن را انتخاب کنید و دوباره امتحان کنید، یا آن را کپی کنید و «تبدیل کلیپ‌بورد» را بزنید.",
   "platform.pasteRefused": "برنامه جای‌گذاری متن را نپذیرفت.",
-  "platform.wayland": "نشست‌های Wayland هنوز پشتیبانی نمی‌شوند. لطفاً با نشست X11 (Xorg) وارد شوید.",
+  "platform.wayland": "هنوز از نشست‌های Wayland پشتیبانی نمی‌شود. لطفاً با نشست X11 (Xorg) وارد شوید.",
   "page.general": "عمومی",
   "page.shortcuts": "میان‌برها",
   "page.fixing": "اصلاح",
