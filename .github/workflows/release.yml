@@ -30,6 +30,7 @@ jobs:
         with: { node-version: 24 }
       - run: npm --prefix ui ci
       - run: ui/node_modules/.bin/tauri build -- --locked
+        shell: bash # PowerShell drops the --
       - name: An older version, to test updating
         shell: bash
         run: |
