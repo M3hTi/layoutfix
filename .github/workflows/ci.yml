@@ -1,0 +1,41 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui test
+      - run: npm --prefix ui run build
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui test
+      - run: npm --prefix ui run build
+      - run: docker build -t layoutfix-x11-test crates/platform/tests/x11
+      - name: clippy, tests, and the X11 backend against real apps
+        run: |
+          docker run --rm --shm-size=1g -e CARGO_TARGET_DIR=/target -v "$PWD:/src" -w /src layoutfix-x11-test sh -c '
+            cargo clippy --locked --workspace --all-targets -- -D warnings &&
+            cargo test --locked --workspace &&
+            crates/platform/tests/x11/run.sh'

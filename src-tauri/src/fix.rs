@@ -149,7 +149,7 @@ pub fn notify(app: &AppHandle, body: &str) {
     if let Err(e) = app
         .notification()
         .builder()
-        .title("layoutfix")
+        .title("LayoutFix")
         .body(body)
         .show()
     {

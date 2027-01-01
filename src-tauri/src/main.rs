@@ -11,8 +11,10 @@ mod ui;
 use std::sync::Arc;
 
 use fix::{notify, trigger, Action, AppState};
+use i18n::platform_error;
 use layoutfix_core::Mode;
-use tauri::{Manager, RunEvent};
+use layoutfix_platform::{Config, Error, Platform};
+use tauri::{AppHandle, Manager, RunEvent};
 
 /// `--trigger smart|flip|clipboard` from a second instance (spec: Wayland fallback, scripting).
 fn trigger_arg(args: &[String]) -> Option<Action> {
@@ -26,32 +28,33 @@ fn trigger_arg(args: &[String]) -> Option<Action> {
 }
 
 #[cfg(windows)]
-fn platform(
-    cfg: layoutfix_platform::Config,
-) -> Result<Arc<dyn layoutfix_platform::Platform>, String> {
-    Ok(Arc::new(
-        layoutfix_platform::WindowsPlatform::new(cfg).map_err(|e| e.to_string())?,
-    ))
+fn platform(cfg: Config) -> Result<Arc<dyn Platform>, Error> {
+    Ok(Arc::new(layoutfix_platform::WindowsPlatform::new(cfg)?))
 }
 
 #[cfg(target_os = "linux")]
-fn platform(
-    cfg: layoutfix_platform::Config,
-) -> Result<Arc<dyn layoutfix_platform::Platform>, String> {
+fn platform(cfg: Config) -> Result<Arc<dyn Platform>, Error> {
     // Connecting to XWayland would work, but only X11 apps are visible through it.
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        return Err("Wayland sessions aren't supported yet; log in to an X11 session.".into());
+        return Err(Error::Os(
+            "Wayland sessions aren't supported yet. Log in to an X11 (Xorg) session.".into(),
+        ));
     }
-    Ok(Arc::new(
-        layoutfix_platform::X11Platform::new(cfg).map_err(|e| e.to_string())?,
-    ))
+    Ok(Arc::new(layoutfix_platform::X11Platform::new(cfg)?))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn platform(
-    _: layoutfix_platform::Config,
-) -> Result<Arc<dyn layoutfix_platform::Platform>, String> {
-    Err("this platform is not supported".into())
+fn platform(_: Config) -> Result<Arc<dyn Platform>, Error> {
+    Err(Error::Unsupported("this system"))
+}
+
+/// Started from a menu, nobody sees an error on stderr.
+fn cannot_start(app: &AppHandle, why: &str) -> ! {
+    eprintln!("layoutfix: {why}");
+    notify(app, why);
+    // GNOME removes a notification when the app that sent it exits.
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    std::process::exit(1)
 }
 
 fn main() {
@@ -70,7 +73,8 @@ fn main() {
         .setup(|app| {
             let app = app.handle();
             let settings = ui::load_settings(app);
-            let platform = platform(settings.platform_config())?;
+            let platform = platform(settings.platform_config())
+                .unwrap_or_else(|e| cannot_start(app, &platform_error(settings.language, &e)));
             app.manage(AppState::new(platform, settings.clone()));
             hotkeys::init(app)?;
             std::thread::spawn(fix::warm_up);

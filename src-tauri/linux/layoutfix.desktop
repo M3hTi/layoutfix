@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LayoutFix
+Comment={{comment}}
+Exec={{exec}}
+Icon={{icon}}
+Categories=Utility;
+Terminal=false
+StartupWMClass={{exec}}

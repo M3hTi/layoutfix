@@ -22,6 +22,7 @@
   "platform.clipboardBig": "The clipboard text is over 100 KB — skipped.",
   "platform.terminalSelection": "Select the text and try again — or copy it and use Convert clipboard.",
   "platform.pasteRefused": "The app didn't accept the paste.",
+  "platform.wayland": "Wayland sessions aren't supported yet. Log in to an X11 (Xorg) session.",
   "page.general": "General",
   "page.shortcuts": "Shortcuts",
   "page.fixing": "Fixing",

@@ -5,9 +5,53 @@ and only the wrongly typed parts are replaced in place.
 
 `من امروز به lnvsi رفتم` → `من امروز به مدرسه رفتم` · `I said اثممخ to him` → `I said hello to him`
 
-**Status:** in development. Windows (Phase 2) and Linux X11 (Phase 3) backends, the tray app
-and the settings window (Phase 5) work; Wayland and packaging are next.
-Full install instructions and the platform table come with packaging (Phase 6).
+## What it does
+
+- **Smart fix** (`Ctrl+Alt+Space`) changes only the words that make sense in the other layout.
+- **Force flip** (`Ctrl+Alt+Shift+Space`) converts everything you selected.
+- **Convert clipboard** fixes copied text, for places where replacing in place isn't possible.
+- Works in both directions, also in mixed text. Links, emails and code-like words are left alone.
+- Your clipboard is restored after each fix.
+- Settings window in English and Persian.
+
+## Install
+
+Download the file for your system from
+[Releases](https://github.com/M3hTi/layoutfix/releases).
+
+**Windows 10 and 11 (64-bit):** run `LayoutFix_…_x64-setup.exe`. It needs no administrator rights.
+
+The installer isn't signed, so Windows warns about an unknown app: choose **More info**, then
+**Run anyway**. If Smart App Control is on, Windows 11 blocks it, and there is no exception for a
+single app. To check that your download is the original, compare its SHA-256 checksum
+(`Get-FileHash <file>` in PowerShell) with `SHA256SUMS.txt` on the release page.
+
+**Ubuntu 22.04+, Debian 12+ and relatives (64-bit, X11 session):**
+
+```
+sudo apt install ./layoutfix_…_amd64.deb
+```
+
+**Other Linux systems (64-bit, X11 session):** make the `.AppImage` file executable and run it.
+
+**Updating:** install the newer version the same way. Your settings are kept. layoutfix never checks
+for updates itself, because it has no network access.
+
+**Uninstalling:** Windows Settings → Apps → LayoutFix, or `sudo apt remove layoutfix`. For the
+AppImage, turn off **Start at login** first, then delete the file.
+
+## Platforms
+
+| System | Status |
+|---|---|
+| Windows 11 | Works |
+| Windows 10 | Should work, not tested |
+| Linux, X11 session | Works in the tested setup; see the limits below |
+| Linux, Wayland session | Not supported yet: layoutfix doesn't start |
+| macOS, ARM computers | Not supported |
+
+Ubuntu and Debian with GNOME start a Wayland session by default. To use layoutfix there, choose the
+**Xorg** session on the login screen, if your version still offers one.
 
 ## Settings
 
@@ -18,8 +62,6 @@ start at login, a test box, and English and Persian. Changes apply immediately.
 They are stored in `%APPDATA%\app.layoutfix\settings.json` on Windows and
 `~/.local/share/app.layoutfix/settings.json` on Linux. A damaged file is kept as
 `settings.json.bad`, and layoutfix starts with the defaults.
-
-To build from source: `npm --prefix ui ci && npm --prefix ui run build`, then `cargo run -p layoutfix`.
 
 ## Privacy
 
@@ -58,4 +100,20 @@ clipboard.
 X11 session), VS Code, Firefox with the finished app, Telegram Desktop, Java apps, terminals other
 than xterm, and input methods such as IBus and Fcitx.
 
-Decisions and details: `docs/adr/`. Third-party data: `THIRD_PARTY_NOTICES.md`.
+## Build from source
+
+You need Rust 1.90+, Node.js 24, and [Tauri's system packages](https://v2.tauri.app/start/prerequisites/).
+
+```
+npm --prefix ui ci
+npm --prefix ui run build && cargo run -p layoutfix    # run it
+ui/node_modules/.bin/tauri build                       # make the installer
+```
+
+The Linux packages are built in the container in `packaging/Dockerfile`.
+
+## License
+
+MIT, see `LICENSE`. The embedded word lists are CC BY-SA 4.0, see `THIRD_PARTY_NOTICES.md`.
+
+Decisions and details: `docs/adr/`.

@@ -11,6 +11,11 @@ fn main() {
         )
         .expect("write the placeholder page");
     }
+    // Written by scripts/licenses.mjs before bundling; Tauri wants it to exist for every build.
+    if !Path::new("licenses.txt").exists() {
+        std::fs::write("licenses.txt", "Run: node scripts/licenses.mjs\n")
+            .expect("write licenses.txt");
+    }
     println!("cargo:rerun-if-changed=../ui/dist");
     let commands = &["load", "save", "set_autostart", "preview", "record_hotkeys"];
     tauri_build::try_build(

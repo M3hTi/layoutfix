@@ -1,0 +1,84 @@
+# A tag like v0.1.0 builds and tests the packages and creates a draft release, which a person
+# publishes. A push to the `packaging` branch does the same without a release.
+name: Packages
+on:
+  push:
+    tags: ["v*"]
+    branches: [packaging]
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but the app is version $v"; exit 1
+          fi
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm --prefix ui ci
+      - run: ui/node_modules/.bin/tauri build -- --locked
+      - name: An older version, to test updating
+        shell: bash
+        run: |
+          mkdir old fa new; cp target/release/bundle/nsis/*-setup.exe new/
+          tauri=ui/node_modules/.bin/tauri
+          $tauri bundle --config '{"version":"0.0.1"}' && mv target/release/bundle/nsis/*_0.0.1_* old/setup.exe
+          $tauri bundle --config '{"bundle":{"windows":{"nsis":{"languages":["Farsi"]}}}}' && mv target/release/bundle/nsis/*-setup.exe fa/setup.exe
+      - name: Persian installer page
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $p = Start-Process fa/setup.exe -PassThru; Start-Sleep 6
+          $b = New-Object Drawing.Bitmap 1024, 768
+          [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$PWD/fa/persian.png")
+          Stop-Process $p
+      - name: Install, use, update, uninstall
+        run: packaging/test-windows.ps1 old/setup.exe (Get-Item new/*.exe).FullName ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with: { name: packages-windows, path: new/ }
+      - uses: actions/upload-artifact@v7
+        with: { name: screenshots-windows, path: fa/persian.png }
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t layoutfix-linux packaging
+      - run: mkdir -p out shots && docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out" layoutfix-linux
+      - name: Use the packages on clean systems
+        run: |
+          for f in out/*; do for system in ubuntu:22.04 ubuntu:24.04 debian:12 debian:13; do
+            echo "== $f on $system"
+            docker run --rm --shm-size=1g -v "$PWD:/src:ro" -v "$PWD/shots:/out" $system bash /src/packaging/test-linux.sh "/src/$f" || failed=1
+          done; done; [ -z "${failed:-}" ]
+      - uses: actions/upload-artifact@v7
+        with: { name: packages-linux, path: out/ }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: screenshots-linux, path: shots/ }
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: files, pattern: packages-*, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files && sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "LayoutFix ${GITHUB_REF_NAME#v}" *
