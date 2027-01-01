@@ -34,7 +34,10 @@ Check 'program installed for this user' (Test-Path $exe) $true
 Check 'start menu entry' (Test-Path $link) $true
 Check 'licence files' (@('LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt' | Where-Object { (Get-Item "$dir\$_").Length -gt 500 }).Count) 3
 
-# Fix a text in a real text field.
+# Fix a text in a real text field. The app keeps its settings in memory and may save them when it
+# ends, so they have to exist before it starts.
+[void](New-Item -ItemType Directory -Force $data)
+Set-Content "$data\settings.json" '{"copyTimeoutMs":450}' -NoNewline
 Start-Process $exe
 Start-Sleep 5
 $form = New-Object Windows.Forms.Form -Property @{ Text = 'target'; TopMost = $true }
@@ -49,17 +52,15 @@ Check 'fixes selected text' $box.Text 'سلام'
 Check 'clipboard restored' ([Windows.Forms.Clipboard]::GetText()) 'KEEP'
 $form.Close()
 
-# What "Start at login" and a saved setting leave behind.
+# What "Start at login" leaves behind.
 if (-not (Test-Path $approved)) { [void](New-Item $approved -Force) }
 Set-ItemProperty $run LayoutFix "`"$exe`""
 Set-ItemProperty $approved LayoutFix ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Type Binary
-[void](New-Item -ItemType Directory -Force $data)
-Set-Content "$data\settings.json" '{"copyTimeoutMs":450}' -NoNewline
 
 Check 'running before the update' (@(Get-Process layoutfix).Count) 1
 Setup $New
 Check 'updated' (Get-ItemProperty $uninstall).DisplayVersion $Version
-Check 'settings kept' (Get-Content "$data\settings.json" -Raw) '{"copyTimeoutMs":450}'
+Check 'settings kept' (Get-Content "$data\settings.json" -Raw | ConvertFrom-Json).copyTimeoutMs 450
 Check 'still starts at login' (Value $run) "`"$exe`""
 
 Get-Process layoutfix -ErrorAction Ignore | Stop-Process
@@ -73,5 +74,5 @@ Check 'start menu entry gone' (Test-Path $link) $false
 Check 'uninstall entry gone' (Test-Path $uninstall) $false
 Check 'no start at login' (Value $run) ''
 Check 'no Task Manager entry' ((Value $approved) -join ',') ''
-Check 'settings stay unless the user asks' (Test-Path "$data\settings.json") $true
+Check 'settings stay unless the user asks' (Get-Content "$data\settings.json" -Raw | ConvertFrom-Json).copyTimeoutMs 450
 exit $failed

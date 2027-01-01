@@ -32,9 +32,13 @@ eval "$(dbus-launch --sh-syntax)"
 openbox >/dev/null 2>&1 &
 stalonetray --geometry 1x1-0-0 --window-type normal >/dev/null 2>&1 &
 sleep 1
+dbus-monitor "interface='org.freedesktop.Notifications'" >/tmp/notes 2>&1 &
+WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=x11 timeout 30 $app >/dev/null 2>&1
+check "says that Wayland isn't supported" "$(grep -c 'string "Wayland' /tmp/notes)" 1
+
 LAYOUTFIX_LOG=1 $app >/tmp/app.log 2>&1 &
 sleep 12
-check "running" "$(pgrep -f 'bin/layoutfix' >/dev/null && echo yes)" yes
+check "running" "$(pgrep layoutfix >/dev/null && echo yes)" yes
 blue=$(import -window root -crop 40x40+984+728 png:- | convert - -fuzz 25% -fill black +opaque '#3878f0' -fill white -opaque '#3878f0' -format '%[fx:int(mean*w*h)]' info:)
 check "tray icon" "$([ "$blue" -gt 40 ] && echo shown || echo "none ($blue)")" shown
 
