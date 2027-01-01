@@ -24,14 +24,14 @@ else
   # What every desktop has, and AppImages leave to the system.
   install libgl1 libegl1 libfontconfig1 libfribidi0 libharfbuzz0b libthai0 libgpg-error0
 fi
-install xvfb openbox xterm xdotool xclip dbus-x11 zenity stalonetray x11-xkb-utils procps imagemagick \
+install xvfb openbox xterm xdotool xclip dbus-x11 zenity trayer x11-xkb-utils procps imagemagick \
   fonts-dejavu-core
 
 Xvfb :99 -screen 0 1024x768x24 >/dev/null 2>&1 &
 sleep 2
 eval "$(dbus-launch --sh-syntax)"
 openbox >/dev/null 2>&1 &
-stalonetray --geometry 1x1-0-0 --window-type normal >/dev/null 2>&1 &
+trayer --edge bottom --align right --widthtype request --height 24 >/dev/null 2>&1 &
 sleep 1
 dbus-monitor "interface='org.freedesktop.Notifications'" >/tmp/notes 2>&1 &
 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=x11 timeout 30 $app >/dev/null 2>&1
@@ -40,7 +40,7 @@ check "says that Wayland isn't supported" "$(grep -c 'string "Wayland' /tmp/note
 LAYOUTFIX_LOG=1 $app >/tmp/app.log 2>&1 &
 sleep 12
 check "running" "$(pgrep layoutfix >/dev/null && echo yes)" yes
-blue=$(import -window root -crop 40x40+984+728 png:- | convert - -fuzz 25% -fill black +opaque '#3878f0' -fill white -opaque '#3878f0' -format '%[fx:int(mean*w*h)]' info:)
+blue=$(import -window root png:- | convert - -fuzz 25% -fill black +opaque '#3878f0' -fill white -opaque '#3878f0' -format '%[fx:int(mean*w*h)]' info:)
 check "tray icon" "$([ "$blue" -gt 40 ] && echo shown || echo "none ($blue)")" shown
 
 printf KEEP | xclip -i -selection clipboard

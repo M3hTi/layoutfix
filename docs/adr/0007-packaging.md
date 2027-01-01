@@ -1,6 +1,6 @@
 # ADR 0007 — Packaging, CI and install docs (Phase 6)
 
-- Status: **Proposed**. Nothing is built or published yet.
+- Status: **Accepted** (2027-01-01). Built on the `packaging` branch; nothing is released yet.
 - Date: 2027-01-01
 - Spec: §8 (packaging and docs), §9 phase 6. Checked against Tauri 2.12.5's source and its docs.
 
@@ -24,15 +24,14 @@ a package only works on the computer it was built on.
 | File | NSIS `-setup.exe`, 64-bit | `.deb`, 64-bit | AppImage, 64-bit |
 | Installs for | The current user, no administrator rights | The whole computer (`sudo apt install`) | Nothing to install |
 | Oldest system | Windows 10 (tested on 11 only) | Ubuntu 22.04, Debian 12 | About the same age |
-| Expected size | Measured in the build | Measured in the build | Over 70 MB, it carries its own web view |
+| Size | 2.8 MB | 6.2 MB | 84 MB, it carries its own web view |
 
 ### Windows
 
 - **Web view:** Windows 11 and current Windows 10 already have WebView2. If it's missing, the
   installer downloads it from Microsoft. Including it would add about 127 MB for everyone.
-- **Languages:** English and Persian, following Windows' language. Tauri 2.12.5 calls Persian
-  `Persian`, but NSIS calls it `Farsi`. The fixed version isn't in the release we use, so the build
-  must prove that the Persian pages really appear right to left. The fallback is our own text file.
+- **Languages:** English and Persian, following Windows' language. Persian must be listed as
+  `Farsi`, NSIS's name for it; older Tauri versions got this wrong.
 - **Uninstalling** removes the start at login entry (Tauri's template does this) and, if the user
   ticks the box, the settings. A small hook also removes the `StartupApproved` value found in Phase 5.
 - **Updating** is running the newer installer. It closes the app and keeps settings.
@@ -40,7 +39,7 @@ a package only works on the computer it was built on.
 ### Linux
 
 - Both files are built in an Ubuntu 22.04 container. A newer system would raise the minimum glibc.
-- The `.deb` must depend on `libayatana-appindicator3-1`, or there is no tray icon.
+- The `.deb` depends on `libayatana-appindicator3-1` for the tray icon. Tauri adds that itself.
 - Start at login works from an AppImage: the plugin uses the AppImage's own path, not the temporary
   one. Moving the file breaks the entry.
 
@@ -71,6 +70,7 @@ explains the warning.
 - A person publishes the draft. Nothing goes public by itself.
 - Only the release job may write to the repository. It uses GitHub's own `gh` tool, so no third-party
   action gets that access.
+- A push to the `packaging` branch builds and tests the packages without a release.
 - The release fails if the tag and the app version differ.
 - **Differs from the spec:** it asks for a UI lint. I suggest TypeScript's strict and unused-code
   checks instead of ESLint and its packages.
@@ -104,6 +104,12 @@ a good later addition.
 
 Installing on the owner's own PC is a separate question and needs their permission.
 
+The Linux tests also check that a Wayland session gets a notification, not silence: started from a
+menu, the app used to exit without a word.
+
+Not covered: the licence texts of 2 Windows packages (`webview2-com`, `webview2-com-sys`, both MIT)
+and of `alloc-stdlib` aren't in their downloads, so only their licence name and address are listed.
+
 ## 9. Build order
 
 1. Names, `LICENSE`, notices, and the Windows installer.
@@ -112,10 +118,9 @@ Installing on the owner's own PC is a separate question and needs their permissi
 4. README.
 5. Review stop. Publishing version 0.1.0 is a separate decision.
 
-## 10. Decisions for the owner
+## 10. Decisions by the owner (2027-01-01)
 
-1. **GitHub repository:** the project has no remote. CI and downloads need one, and only a public one
-   lets everyone download. Steps 1, 2 and 4 don't need it.
-2. **Name in `LICENSE`:** the copyright holder's name, which becomes public.
-3. **Signing:** start unsigned, as suggested, or get a certificate first.
-4. **Order:** release with X11 only and say so clearly, as suggested, or wait for Wayland.
+1. Public repository: https://github.com/M3hTi/layoutfix.
+2. The copyright holder in `LICENSE` is M3hTi.
+3. The first release is unsigned.
+4. It supports X11 only. Wayland follows in Phase 4.
