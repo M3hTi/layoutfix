@@ -9,9 +9,10 @@ mkdir -m 700 -p $XDG_RUNTIME_DIR
 failed=0
 check() { if [ "$2" = "$3" ]; then echo "PASS  $1"; else echo "FAIL  $1: got '$2', want '$3'"; failed=1; fi; }
 
+install() { apt-get install -y -qq --no-install-recommends "$@" >/tmp/apt 2>&1 || { tail -20 /tmp/apt; exit 1; }; }
 apt-get update -qq
 if [[ $pkg == *.deb ]]; then
-  apt-get install -y -qq --no-install-recommends "$pkg" >/dev/null 2>/tmp/apt || { cat /tmp/apt; exit 1; }
+  install "$pkg"
   app=/usr/bin/layoutfix
   check "menu entry" "$(grep -h ^Name= /usr/share/applications/layoutfix.desktop)" "Name=LayoutFix"
   check "licence files" "$(find /usr/lib/layoutfix -name '*LICENSE*.txt' -size +0 -o -name 'THIRD_PARTY_NOTICES.md' | wc -l)" 3
@@ -21,10 +22,10 @@ else
   app=/tmp/layoutfix.AppImage
   export APPIMAGE_EXTRACT_AND_RUN=1 # containers have no FUSE
   # What every desktop has, and AppImages leave to the system.
-  apt-get install -y -qq --no-install-recommends libgl1 libegl1 libfontconfig1 libfribidi0 libharfbuzz0b libthai0 >/dev/null 2>&1
+  install libgl1 libegl1 libfontconfig1 libfribidi0 libharfbuzz0b libthai0 libgpg-error0
 fi
-apt-get install -y -qq --no-install-recommends xvfb openbox xterm xdotool xclip dbus-x11 zenity \
-  stalonetray x11-xkb-utils procps imagemagick fonts-dejavu-core >/dev/null 2>&1
+install xvfb openbox xterm xdotool xclip dbus-x11 zenity stalonetray x11-xkb-utils procps imagemagick \
+  fonts-dejavu-core
 
 Xvfb :99 -screen 0 1024x768x24 >/dev/null 2>&1 &
 sleep 2
