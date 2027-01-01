@@ -56,13 +56,11 @@ check "hotkey fixes selected text" "$(cat /tmp/answer)" سلام
 
 $app >/dev/null 2>&1 &
 sleep 10
-import -window root /tmp/settings.png
 check "second start opens Settings" "$(xdotool search --onlyvisible --name 'LayoutFix Settings' | wc -l)" 1
 if [[ $pkg == *.deb ]]; then
   pkill -x layoutfix
   apt-get purge -y -qq layoutfix >/dev/null 2>&1
   check "nothing left after removal" "$(find /usr -ipath '*layoutfix*' | wc -l)" 0
 fi
-[ -d /out ] && cp /tmp/settings.png "/out/$(. /etc/os-release; echo "$ID$VERSION_ID")-${pkg##*.}.png"
 [ $failed = 0 ] || grep -v dbind /tmp/app.log | tail -20
 exit $failed

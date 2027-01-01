@@ -7,6 +7,9 @@ on:
     branches: [packaging]
 permissions:
   contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -57,21 +60,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t layoutfix-linux packaging
-      - run: mkdir -p out shots && docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out" layoutfix-linux
-      - name: Use the packages on clean systems
-        run: |
-          for f in out/*; do for system in ubuntu:22.04 ubuntu:24.04 debian:12 debian:13; do
-            echo "== $f on $system"
-            docker run --rm --shm-size=1g -v "$PWD:/src:ro" -v "$PWD/shots:/out" $system bash /src/packaging/test-linux.sh "/src/$f" || failed=1
-          done; done; [ -z "${failed:-}" ]
+      - run: mkdir out && docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out" layoutfix-linux
       - uses: actions/upload-artifact@v7
         with: { name: packages-linux, path: out/ }
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: screenshots-linux, path: shots/ }
+  linux-use:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "debian:13"]
+        package: [deb, AppImage]
+    name: ${{ matrix.package }} on ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: packages-linux, path: packages }
+      - run: |
+          docker run --rm --shm-size=1g -v "$PWD:/src:ro" ${{ matrix.system }} \
+            bash -c 'bash /src/packaging/test-linux.sh /src/packages/*.${{ matrix.package }}'
   release:
     if: github.ref_type == 'tag'
-    needs: [windows, linux]
+    needs: [windows, linux-use]
     runs-on: ubuntu-latest
     permissions:
       contents: write
